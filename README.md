@@ -16,6 +16,8 @@
 ![WebLLM](https://img.shields.io/badge/WebLLM_(MLC)-8B5CF6)
 ![transformers.js](https://img.shields.io/badge/🤗_transformers.js-FFD21E?logoColor=black)
 ![pdf.js](https://img.shields.io/badge/pdf.js-E34F26?logo=mozilla&logoColor=white)
+![Motion](https://img.shields.io/badge/Motion_(Framer)-0055FF?logo=framer&logoColor=white)
+![shadcn/ui](https://img.shields.io/badge/shadcn%2Fui-000?logo=shadcnui&logoColor=white)
 ![Vercel](https://img.shields.io/badge/Vercel-000?logo=vercel&logoColor=white)
 [![CI](https://github.com/Zazathorat/localmind/actions/workflows/ci.yml/badge.svg)](https://github.com/Zazathorat/localmind/actions/workflows/ci.yml)
 
@@ -23,19 +25,29 @@
 
 ---
 
+## Demo
+
+![LocalMind demo: index sample docs, ask a question, stream a cited answer, pop open a citation, explore retrieval](docs/demo.gif)
+
+<sub>Recorded from the live site in Chrome with real WebGPU inference (Llama 3.2 1B), not a mock-up.</sub>
+
 ## Screenshots
 
-| Streamed answer with clickable citations | Citation opens the exact chunk, highlighted |
+| Landing | Streamed answer with clickable citations |
 | --- | --- |
-| ![Chat with citations](docs/screenshot-chat.jpg) | ![Source viewer](docs/screenshot-source.jpg) |
+| ![Hero](docs/01-hero.png) | ![Answer](docs/05-answer.png) |
 
-| "How it works": live pipeline timings + top-k | Similarity histogram + PCA embedding map |
+| Citation chip pops open the retrieved chunk | Source view with the chunk highlighted in context |
 | --- | --- |
-| ![How it works](docs/screenshot-how.jpg) | ![Embedding map](docs/screenshot-map.jpg) |
+| ![Citation](docs/06-citation.png) | ![Source](docs/09-source.png) |
 
-| Model download progress bar | No WebGPU? Clear notice + retrieval-only fallback |
+| "How it works": live pipeline timings + top-k | Similarity histogram + PCA map of the embedding space |
 | --- | --- |
-| ![Loading](docs/screenshot-loading.jpg) | ![Fallback](docs/screenshot-fallback.jpg) |
+| ![How it works](docs/07-how-it-works.png) | ![Embedding map](docs/08-embedding-map.png) |
+
+| Model download orb (particles stream in, liquid fills) | Mobile | No WebGPU? Clear notice + retrieval-only fallback |
+| --- | --- | --- |
+| ![Model loading](docs/03-model-loading.png) | ![Mobile](docs/10-mobile-chat.png) | ![Fallback](docs/screenshot-fallback.jpg) |
 
 ## Why
 

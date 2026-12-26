@@ -11,7 +11,7 @@ export function Providers({ children }: { children: ReactNode }) {
     <MotionConfig reducedMotion="user" transition={{ type: "spring", stiffness: 380, damping: 30 }}>
       <TooltipProvider delayDuration={250}>
         {children}
-        <Toaster position="bottom-center" theme="dark" richColors={false} closeButton={false} offset={96} />
+        <Toaster position="bottom-right" theme="dark" richColors={false} closeButton={false} offset={{ bottom: 112, right: 24 }} mobileOffset={{ bottom: 104 }} />
       </TooltipProvider>
     </MotionConfig>
   );

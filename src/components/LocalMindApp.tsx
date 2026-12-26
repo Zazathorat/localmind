@@ -98,7 +98,14 @@ export default function LocalMindApp() {
     let cancelled = false;
     (async () => {
       const saved = localStorage.getItem(MODEL_KEY);
-      const [info, store, chat] = await Promise.all([detectWebGPU(), loadAll().catch(() => ({ docs: [], chunks: [] })), loadChat().catch(() => [])]);
+      // IndexedDB can stall (e.g. a pending deleteDatabase in another tab): never let it block the UI.
+      const within = <T,>(p: Promise<T>, fallback: T, ms = 4000) =>
+        Promise.race([p.catch(() => fallback), new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+      const [info, store, chat] = await Promise.all([
+        within(detectWebGPU(), { ok: false, f16: false, reason: "WebGPU detection timed out." }),
+        within(loadAll(), { docs: [], chunks: [] }),
+        within(loadChat(), [] as ChatMessage[]),
+      ]);
       if (cancelled) return;
       if (saved && MODELS.some((m) => m.id === saved)) setModelBase(saved);
       setGpu(info);
