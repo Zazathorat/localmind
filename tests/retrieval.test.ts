@@ -119,6 +119,11 @@ test("cleanAnswer strips a trailing not-found sentence from cited answers only",
     "- Faster buffers [1]\n- Shared memory [3]",
   );
   assert.equal(
+    cleanAnswer("New employees get 24 days [1]. There is no mention of vacation days in passage 2. [1] After six years it is 30 days [1]."),
+    "New employees get 24 days [1]. After six years it is 30 days [1].",
+  );
+  assert.equal(cleanAnswer("Passage 3 does not mention remote work."), "Passage 3 does not mention remote work.");
+  assert.equal(
     cleanAnswer("You get 24 days [1]. The allowance does not include public holidays [1]."),
     "You get 24 days [1]. The allowance does not include public holidays [1].",
   );

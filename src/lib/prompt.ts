@@ -36,6 +36,20 @@ export function cleanAnswer(answer: string): string {
     const brk = body.search(/\n\s*\n/);
     text = !cites ? body : brk === -1 ? `${body.trimEnd()} ${cites}` : `${body.slice(0, brk).trimEnd()} ${cites}${body.slice(brk)}`;
   }
+  // Drop meta-commentary about the passages ("There is no mention of X in passage 2.") wherever it appears.
+  const META_NEG = /\b(?:no mention|not (?:mention(?:ed)?|provide[ds]?|contain(?:ed)?|include[ds]?|say|state[ds]?|specif(?:y|ied))|does ?n['’]?t|do ?n['’]?t|did ?n['’]?t)\b/i;
+  const stripped = text
+    .split("\n")
+    .map((line) =>
+      line
+        .split(/(?<=[.!?](?:\s*\[\d+(?:\s*,\s*\d+)*\])*)\s+(?=[^\s[])/)
+        .filter((s) => !(/\bpassages?\b/i.test(s) && META_NEG.test(s)))
+        .join(" "),
+    )
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (stripped && extractCitations(stripped).length > 0) text = stripped;
   // Collapse repeated identical citations: "[1][1]" / "[1] [1]" -> "[1]".
   text = text.replace(/(\[\d+\])(?:\s*\1)+/g, "$1");
   for (let i = 0; i < 3; i++) {
