@@ -304,7 +304,14 @@ export default function LocalMindApp() {
         },
       });
     } catch (e) {
-      patch({ error: (e as Error).message, content: "" });
+      const msg = (e as Error).message ?? String(e);
+      patch({ error: msg, content: "" });
+      // A lost WebGPU device leaves the engine unusable: drop it so "Load model" starts fresh.
+      if (/device|lost|destroy|gpu/i.test(msg) && llmRef.current?.ready) {
+        llmRef.current = null;
+        setLlmStatus({ stage: "idle", progress: 0, text: "" });
+        toast.error("The GPU was reset", { description: "Reload the model to continue. Your documents are safe." });
+      }
     } finally {
       setBusy(false);
       setLiveTps(null);

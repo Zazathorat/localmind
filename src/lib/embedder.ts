@@ -26,6 +26,8 @@ export class Embedder {
     { resolve: (v: number[][]) => void; reject: (e: Error) => void; onBatch?: (d: number, t: number) => void }
   >();
   private forceWasm = false;
+  /** Set after a WebGPU failure (e.g. device lost): the replacement worker runs on WASM. */
+  private wasmFallback = false;
   private files = new Map<string, { loaded: number; total: number }>();
   status: EmbedderStatus = { stage: "idle", progress: 0, text: "Embedding model not loaded" };
   onStatus: (s: EmbedderStatus) => void = () => {};
@@ -33,11 +35,11 @@ export class Embedder {
   private ensure(): Worker {
     if (this.worker) return this.worker;
     const w = new Worker(new URL("../workers/embed.worker.ts", import.meta.url), { type: "module" });
-    const forceWasm = typeof location !== "undefined" && new URLSearchParams(location.search).has("nogpu");
+    const urlNoGpu = typeof location !== "undefined" && new URLSearchParams(location.search).has("nogpu");
     w.onmessage = (e: MessageEvent<WorkerMsg>) => this.handle(e.data);
     w.onerror = (e) => this.setStatus({ stage: "error", progress: 0, text: `Embedding worker crashed: ${e.message}` });
     this.worker = w;
-    this.forceWasm = forceWasm;
+    this.forceWasm = urlNoGpu || this.wasmFallback;
     this.setStatus({ stage: "loading", progress: 0, text: "Downloading embedding model (all-MiniLM-L6-v2)…" });
     return w;
   }
@@ -93,8 +95,26 @@ export class Embedder {
     return this.call({ type: "init" });
   }
 
-  embed(texts: string[], onBatch?: (done: number, total: number) => void): Promise<number[][]> {
-    if (texts.length === 0) return Promise.resolve([]);
-    return this.call({ type: "embed", texts }, onBatch);
+  async embed(texts: string[], onBatch?: (done: number, total: number) => void): Promise<number[][]> {
+    if (texts.length === 0) return [];
+    try {
+      return await this.call({ type: "embed", texts }, onBatch);
+    } catch (e) {
+      if (this.wasmFallback) throw e;
+      // WebGPU sessions can die (device lost, driver reset, GPU contention). Restart once on WASM.
+      console.warn("[LocalMind] embedding failed, restarting worker on WASM:", e);
+      this.restart(true);
+      return this.call({ type: "embed", texts }, onBatch);
+    }
+  }
+
+  /** Terminate the worker (rejecting in-flight calls) so the next call starts a fresh one. */
+  restart(wasm: boolean) {
+    this.worker?.terminate();
+    this.worker = null;
+    for (const p of this.pending.values()) p.reject(new Error("Embedding worker restarted"));
+    this.pending.clear();
+    this.files.clear();
+    this.wasmFallback = this.wasmFallback || wasm;
   }
 }
