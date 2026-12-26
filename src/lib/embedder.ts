@@ -25,6 +25,7 @@ export class Embedder {
     number,
     { resolve: (v: number[][]) => void; reject: (e: Error) => void; onBatch?: (d: number, t: number) => void }
   >();
+  private forceWasm = false;
   private files = new Map<string, { loaded: number; total: number }>();
   status: EmbedderStatus = { stage: "idle", progress: 0, text: "Embedding model not loaded" };
   onStatus: (s: EmbedderStatus) => void = () => {};
@@ -32,9 +33,11 @@ export class Embedder {
   private ensure(): Worker {
     if (this.worker) return this.worker;
     const w = new Worker(new URL("../workers/embed.worker.ts", import.meta.url), { type: "module" });
+    const forceWasm = typeof location !== "undefined" && new URLSearchParams(location.search).has("nogpu");
     w.onmessage = (e: MessageEvent<WorkerMsg>) => this.handle(e.data);
     w.onerror = (e) => this.setStatus({ stage: "error", progress: 0, text: `Embedding worker crashed: ${e.message}` });
     this.worker = w;
+    this.forceWasm = forceWasm;
     this.setStatus({ stage: "loading", progress: 0, text: "Downloading embedding model (all-MiniLM-L6-v2)…" });
     return w;
   }
@@ -82,7 +85,7 @@ export class Embedder {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onBatch });
-      w.postMessage({ id, ...msg });
+      w.postMessage({ id, forceWasm: this.forceWasm, ...msg });
     });
   }
 

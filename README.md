@@ -1,36 +1,184 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+<div align="center">
 
-## Getting Started
+# 🧠 LocalMind
 
-First, run the development server:
+**Private AI for your documents. A full RAG pipeline that runs 100% in your browser on WebGPU. No servers, no API keys, and nothing leaves your device.**
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+### [▶ Live demo: localmind-tawny.vercel.app](https://localmind-tawny.vercel.app)
+
+<sub>Best in Chrome / Edge 113+ on a laptop or desktop with a GPU. Add <code>?nogpu</code> to the URL to see the no-WebGPU fallback.</sub>
+
+![Next.js](https://img.shields.io/badge/Next.js_16-000?logo=nextdotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![React](https://img.shields.io/badge/React_19-20232A?logo=react&logoColor=61DAFB)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_v4-06B6D4?logo=tailwindcss&logoColor=white)
+![WebGPU](https://img.shields.io/badge/WebGPU-005A9C)
+![WebLLM](https://img.shields.io/badge/WebLLM_(MLC)-8B5CF6)
+![transformers.js](https://img.shields.io/badge/🤗_transformers.js-FFD21E?logoColor=black)
+![pdf.js](https://img.shields.io/badge/pdf.js-E34F26?logo=mozilla&logoColor=white)
+![Vercel](https://img.shields.io/badge/Vercel-000?logo=vercel&logoColor=white)
+[![CI](https://github.com/Zazathorat/localmind/actions/workflows/ci.yml/badge.svg)](https://github.com/Zazathorat/localmind/actions/workflows/ci.yml)
+
+</div>
+
+---
+
+## Screenshots
+
+| Streamed answer with clickable citations | Citation opens the exact chunk, highlighted |
+| --- | --- |
+| ![Chat with citations](docs/screenshot-chat.jpg) | ![Source viewer](docs/screenshot-source.jpg) |
+
+| "How it works": live pipeline timings + top-k | Similarity histogram + PCA embedding map |
+| --- | --- |
+| ![How it works](docs/screenshot-how.jpg) | ![Embedding map](docs/screenshot-map.jpg) |
+
+| Model download progress bar | No WebGPU? Clear notice + retrieval-only fallback |
+| --- | --- |
+| ![Loading](docs/screenshot-loading.jpg) | ![Fallback](docs/screenshot-fallback.jpg) |
+
+## Why
+
+Most "chat with your PDF" apps upload your files to someone else's server and pay an LLM API for every question. LocalMind does all of it inside the browser tab instead: parsing, chunking, embedding, vector search and generation. The privacy guarantee comes from the architecture rather than from a policy page, and hosting is a free static site.
+
+## Features
+
+- **Drag-and-drop PDF / Markdown / TXT**, parsed locally with pdf.js, keeping page numbers
+- **Sentence-aware chunking** (800 chars with 150 overlap); exact character offsets are kept for every chunk
+- **Embeddings in a Web Worker**: `all-MiniLM-L6-v2` (384-d) via transformers.js on WebGPU, with automatic WASM fallback
+- **Vector store**: one flat, pre-normalised `Float32Array`, brute-force cosine top-k, persisted to IndexedDB
+- **Streaming answers** from a 4-bit LLM via WebLLM in its own worker. Pick Llama 3.2 1B (fast), Qwen 2.5 1.5B (most accurate), Qwen 2.5 0.5B or SmolLM2 360M
+- **Clickable citations**: `[1]` chips open the source document with the retrieved chunk highlighted and scrolled into view
+- **Model download progress bar**, live **tokens/sec** badge, and time-to-first-token plus retrieval latency under every answer
+- **"How it works" panel**: real per-stage timings, top-k scores, a similarity histogram over all chunks, and a PCA map of the embedding space with your question and the chunks it pulled
+- **Graceful degradation**: without WebGPU it explains why, keeps search working on CPU (WASM), and answers with the most relevant quoted sentences plus citations
+- **Persistent**: documents, vectors and chat history survive reloads; "Clear all data" wipes them
+- **Warm-up pass** compiles the GPU kernels during model load, so the first question isn't slow (see numbers below)
+- Picks `q4f16` shaders when the GPU supports `shader-f16`, otherwise `q4f32`
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Browser["Your browser tab — no backend"]
+    direction LR
+    U[Drop PDF / MD / TXT] --> P[pdf.js parser]
+    P --> C[Sentence-aware chunker<br/>800 chars · 150 overlap]
+    C --> EW
+    subgraph EW[Embedding Web Worker]
+      M[transformers.js<br/>all-MiniLM-L6-v2 · 384-d<br/>WebGPU → WASM fallback]
+    end
+    EW --> VS[(Vector store<br/>Float32Array + IndexedDB)]
+    Q[Question] --> EW
+    EW -- query vector --> S[Cosine top-k]
+    VS --> S
+    S --> PR[Prompt builder<br/>numbered passages · token budget]
+    PR --> LW
+    subgraph LW[LLM Web Worker]
+      L[WebLLM / MLC<br/>Llama-3.2-1B · Qwen-2.5-1.5B<br/>4-bit · WebGPU]
+    end
+    LW -- token stream --> UI[Chat UI<br/>citation → highlighted chunk]
+    S --> HW[How-it-works panel<br/>timings · histogram · PCA map]
+  end
+  CDN[(Hugging Face / MLC CDN)] -. one-time model weights, cached .-> EW
+  CDN -. one-time model weights, cached .-> LW
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The only network traffic is the one-time download of public model weights, which the browser then caches. Your documents and questions never leave the tab.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## How it works
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. **Parse.** PDFs go through pdf.js (worker from a version-pinned CDN). Text is rebuilt line by line and the start offset of each page is recorded, so every chunk knows its page. Markdown is lightly de-formatted.
+2. **Chunk.** [`chunk.ts`](src/lib/chunk.ts) cuts at the best natural boundary in the second half of each 800-character window (paragraph > sentence > line > clause > word), then steps back 150 characters for overlap and snaps to a word boundary. Offsets always map exactly back to the source, which is what makes highlighted citations possible.
+3. **Embed.** A dedicated worker ([`embed.worker.ts`](src/workers/embed.worker.ts)) runs `Xenova/all-MiniLM-L6-v2` with mean pooling and L2 normalisation in batches of 16. It uses WebGPU (fp32) when available and WASM (q8) otherwise.
+4. **Store.** [`VectorStore`](src/lib/vector.ts) keeps every vector in one contiguous, pre-normalised `Float32Array`, so cosine similarity is a dot product in a cache-friendly loop. Chunks, vectors and chat history are persisted to IndexedDB.
+5. **Retrieve.** The question is embedded in the same worker, every chunk is scored, and the top 5 are taken by partial selection, then trimmed to a ~1.4k-token context budget.
+6. **Generate.** [`prompt.ts`](src/lib/prompt.ts) wraps the passages in `<passage id=…>` tags and asks the model to answer only from them and cite `[n]`. WebLLM streams tokens from a worker over an OpenAI-compatible API, with a frequency penalty so small models don't loop. A tested post-processor moves leading citations to the end of the sentence and drops a stray "couldn't find" sentence after an otherwise cited answer.
+7. **Explain.** The "How it works" panel shows the real timings for each stage, the score distribution over every chunk, and a 2-D PCA projection of the embedding space (power iteration, [`pca2`](src/lib/vector.ts)).
 
-## Learn More
+## Performance (measured)
 
-To learn more about Next.js, take a look at the following resources:
+All numbers were measured by me on a laptop with an **NVIDIA GeForce RTX 4050 Laptop GPU** and an **AMD Ryzen 7 7445HS**, in a Chromium-based browser, using the bundled sample docs. They are taken from the app's own readouts (WebLLM's `usage.extra` stats and `performance.now()` timings).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+**Generation (WebLLM, q4f16_1, warm)**
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Model | Decode speed | Time to first token | Samples |
+| --- | --- | --- | --- |
+| **Llama 3.2 1B Instruct** (default) | **63.6 tok/s** median (range 50.9–70.0) | **1.03 s** median (0.89–1.08) | 8 answers |
+| Qwen 2.5 1.5B Instruct | 26.0 tok/s median (22.3–30.6) | 1.59 s median (1.52–1.84) | 4 answers |
 
-## Deploy on Vercel
+**Cold start and the warm-up fix**
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+| | Before | After |
+| --- | --- | --- |
+| First question after loading the model | 26.8–29.7 s to first token (WebGPU shader compilation) | **0.89–0.97 s** to first token |
+| Where the compile time goes | blocks the first answer | 32–38 s one-time warm-up behind the progress bar |
+| One-time weight download | Llama 3.2 1B ≈ 665 MB, Qwen 2.5 1.5B ≈ 835 MB, then served from the browser cache | |
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+**Retrieval (in the browser)**
+
+| Metric | Value |
+| --- | --- |
+| Query embedding, MiniLM on WebGPU (warm) | **73 ms** median (57–78 ms) |
+| Query embedding, MiniLM on WASM (fallback, warm) | 56 ms |
+| Cosine top-5 over 16 chunks | **0.1–1.2 ms** |
+| Indexing a 3 KB doc (7 chunks) | 49–62 ms |
+
+**Retrieval engine micro-benchmark** (`npm run bench`, Node 26, same CPU, random 384-d vectors):
+
+| Chunks indexed | Top-5 search median | p95 |
+| --- | --- | --- |
+| 1,000 | 0.95 ms | 1.15 ms |
+| 10,000 | 8.41 ms | 10.59 ms |
+| 50,000 | 26.36 ms | 34.40 ms |
+
+The chunker turns 1 MB of text into 1,822 chunks in 5.4 ms (~184 MB/s). Brute-force search stays under one 60 fps frame (16 ms) up to roughly 20k chunks (~15 MB of text), so an approximate nearest-neighbour index isn't needed at this scale. That is a deliberate trade for simplicity and exact results.
+
+## Tests
+
+```bash
+npm test          # 23 unit tests: chunking + retrieval + prompt building (node:test, zero test deps)
+npm run bench     # retrieval micro-benchmark
+npm run typecheck # route types + tsc
+npm run build
+```
+
+The tests cover exact offset round-trips, size limits, overlap and full coverage, paragraph/sentence/word boundary preference, giant-token hard cuts, PDF page mapping, cosine and top-k correctness, store growth and compaction (vectors stay aligned after deletes), nearest-neighbour ranking, PCA, prompt formatting, history truncation, citation parsing, context budgeting, answer clean-up, and the extractive fallback. [CI](.github/workflows/ci.yml) runs the tests, benchmark, type check and production build on every push, and Vercel auto-deploys `main`.
+
+## Run locally
+
+```bash
+git clone https://github.com/Zazathorat/localmind && cd localmind
+npm install
+npm run dev       # http://localhost:3000. Use Chrome or Edge 113+ for WebGPU
+```
+
+## Browser support
+
+Generated answers need WebGPU: Chrome/Edge 113+ on desktop, recent Chrome on Android, or Safari 26+. Elsewhere LocalMind shows a notice and keeps working in retrieval-only mode, with embeddings on WASM and answers built from the most relevant cited sentences.
+
+## Project structure
+
+```
+src/
+  app/                    Next.js shell (static page)
+  components/             LocalMindApp, HowItWorks, SourceViewer, Markdown, Icons
+  lib/
+    chunk.ts              sentence-aware chunker (pure, tested)
+    vector.ts             VectorStore, cosine, top-k, PCA (pure, tested)
+    prompt.ts             RAG prompt, citations, answer clean-up (pure, tested)
+    rag.ts                index / retrieve orchestration
+    embedder.ts llm.ts    worker clients (transformers.js, WebLLM)
+    parse.ts db.ts        pdf.js parsing, IndexedDB persistence
+  workers/                embed.worker.ts, llm.worker.ts
+tests/                    node:test suites
+bench/                    retrieval micro-benchmark
+```
+
+## Tech stack
+
+Next.js 16 · React 19 · TypeScript · Tailwind CSS v4 · [WebLLM](https://github.com/mlc-ai/web-llm) · [transformers.js](https://github.com/huggingface/transformers.js) · [pdf.js](https://github.com/mozilla/pdf.js) · idb-keyval · Web Workers · WebGPU · GitHub Actions · Vercel
+
+## License
+
+MIT. The sample documents in `public/samples` are fictional and were written for this demo.

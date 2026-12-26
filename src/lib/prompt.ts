@@ -109,7 +109,7 @@ export function extractiveAnswer(question: string, passages: ContextPassage[], m
   const scored: { s: string; n: number; score: number; order: number }[] = [];
   let order = 0;
   for (const p of passages) {
-    for (const s of p.text.split(/(?<=[.!?])\s+/)) {
+    for (const s of p.text.split(/(?<=[.!?])\s+|\n\s*\n/)) {
       const words = s.toLowerCase().split(/[^a-z0-9]+/);
       let score = 0;
       for (const w of words) if (terms.has(w)) score++;

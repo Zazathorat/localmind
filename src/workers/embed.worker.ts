@@ -26,7 +26,7 @@ async function hasWebGPU(): Promise<boolean> {
   }
 }
 
-async function load(): Promise<void> {
+async function load(forceWasm = false): Promise<void> {
   const progress_callback = (p: { status: string; file?: string; progress?: number; loaded?: number; total?: number }) => {
     if (p.status === "progress") post({ type: "load-progress", file: p.file, progress: (p.progress ?? 0) / 100, loaded: p.loaded, total: p.total });
   };
@@ -37,7 +37,7 @@ async function load(): Promise<void> {
       progress_callback,
     });
 
-  if (await hasWebGPU()) {
+  if (!forceWasm && (await hasWebGPU())) {
     try {
       extractor = await create("webgpu");
       device = "webgpu";
@@ -56,9 +56,9 @@ async function load(): Promise<void> {
 }
 
 self.onmessage = async (e: MessageEvent) => {
-  const msg = e.data as { id: number; type: "init" } | { id: number; type: "embed"; texts: string[] };
+  const msg = e.data as ({ id: number; type: "init" } | { id: number; type: "embed"; texts: string[] }) & { forceWasm?: boolean };
   try {
-    if (!loading) loading = load();
+    if (!loading) loading = load(msg.forceWasm);
     await loading;
     if (msg.type === "init") {
       post({ id: msg.id, type: "result", vectors: [], dim: 0, device });

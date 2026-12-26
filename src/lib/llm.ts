@@ -28,8 +28,14 @@ interface GPUAdapterLike {
   info?: { vendor?: string; architecture?: string; description?: string };
 }
 
+/** `?nogpu` in the URL simulates a browser without WebGPU (handy for demoing the fallback). */
+export function forceNoGPU(): boolean {
+  return typeof location !== "undefined" && new URLSearchParams(location.search).has("nogpu");
+}
+
 export async function detectWebGPU(): Promise<GPUInfo> {
   if (typeof navigator === "undefined") return { ok: false, f16: false, reason: "Not in a browser" };
+  if (forceNoGPU()) return { ok: false, f16: false, reason: "WebGPU was disabled with ?nogpu (simulating an unsupported browser)." };
   const gpu = (navigator as unknown as { gpu?: { requestAdapter(o?: object): Promise<GPUAdapterLike | null> } }).gpu;
   if (!gpu) {
     return {
