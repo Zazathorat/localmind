@@ -45,9 +45,15 @@
 | --- | --- |
 | ![How it works](docs/07-how-it-works.png) | ![Embedding map](docs/08-embedding-map.png) |
 
-| Model download orb (particles stream in, liquid fills) | Mobile | No WebGPU? Clear notice + retrieval-only fallback |
-| --- | --- | --- |
-| ![Model loading](docs/03-model-loading.png) | ![Mobile](docs/10-mobile-chat.png) | ![Fallback](docs/screenshot-fallback.jpg) |
+| Model download orb (particles stream in, liquid fills) | No WebGPU? Clear notice + retrieval-only fallback |
+| --- | --- |
+| ![Model loading](docs/03-model-loading.png) | ![Fallback](docs/11-fallback.png) |
+
+<p align="center">
+  <img src="docs/12-mobile-hero.png" width="260" alt="Mobile landing" />
+  &nbsp;&nbsp;
+  <img src="docs/10-mobile-chat.png" width="260" alt="Mobile chat" />
+</p>
 
 ## Why
 
@@ -67,6 +73,32 @@ Most "chat with your PDF" apps upload your files to someone else's server and pa
 - **Persistent**: documents, vectors and chat history survive reloads; "Clear all data" wipes them
 - **Warm-up pass** compiles the GPU kernels during model load, so the first question isn't slow (see numbers below)
 - Picks `q4f16` shaders when the GPU supports `shader-f16`, otherwise `q4f32`
+
+## Design & motion
+
+The UI is built to feel physical without getting in the way of the ML work running on the same GPU:
+
+- **One spring system** ([`Springy.tsx`](src/components/fx/Springy.tsx)): every hover lift, press squish, chip pop and panel slide uses the same three [Motion](https://motion.dev) spring presets (snappy, bouncy, soft), so the whole app moves consistently
+- **Hero** with a word-by-word spring headline, a live pipeline strip (a glowing packet travels Parse → Generate), count-up stats and staggered glass cards
+- **Model download orb**: particles stream into a glowing sphere whose liquid level and progress ring follow the download, with real MB, shard and elapsed numbers parsed from WebLLM's progress reports
+- **Chat**: bubbles spring in, the newest streamed words shimmer, citation chips pop in and expand inline into the retrieved chunk, and stats count up when an answer finishes
+- **Animated retrieval**: score bars spring to length, histogram bars rise in sequence, and on the PCA map the chunks fly out of the question point while dashed lines draw to the top-k
+- **Glassmorphism on an aurora**: the background blobs are pre-blurred gradients animated only with `transform`, so they're composited on the GPU and never repaint
+- **States**: boot skeletons, shimmer "thinking" steps, shake-in error cards with retry, an empty library, toasts for every background event (sonner), and confetti on two milestones only
+- **Responsive**: a desktop three-pane layout; on tablets and phones the library and side panel become shadcn/ui sheets and the header compacts
+- **Accessible motion**: `MotionConfig reducedMotion="user"` plus a CSS `prefers-reduced-motion` override, which also disables the confetti. Verified: the aurora's computed transform is frozen when reduced motion is on
+
+**Frame pacing, measured.** I drove the production site with a script in headless Chrome (real WebGPU, RTX 4050 laptop, 1440×900) and recorded `requestAnimationFrame` deltas plus a `longtask` PerformanceObserver. On one run the compositor ran at ~120 Hz; on a later run it was vsync-locked at ~56 Hz:
+
+| Interaction | p50 / p95 frame @ ~120 Hz | p50 / p95 frame @ ~56 Hz | Frames > 25 ms | Long tasks (>50 ms) |
+| --- | --- | --- | --- | --- |
+| Hero entrance (springs, stagger, aurora) | 7.9 / 8.1 ms | n/a | 3 of 280 (page load) | 0 |
+| Indexing samples + toasts + confetti | 7.6 / 8.2 ms | n/a | 3 of 437 | 0 |
+| **Streaming an answer (~57 tok/s)** | **8.0 / 8.1 ms** | **17.9 / 18.1 ms** | 0 | 0 |
+| Citation chip expanding | 8.0 / 8.1 ms | 17.5 / 18.1 ms | 0 | 0 |
+| "How it works" panel opening | 8.0 / 8.1 ms | 17.9 / 18.1 ms | 0–1 | 0 |
+
+p95 sits right on p50 at both refresh rates, so the frames are paced to the display with no jank, even while the same GPU decodes tokens. The `prefers-reduced-motion` check passes too: with it emulated, the aurora's computed transform is frozen. Streaming stays smooth because React updates are throttled to ~30/s while tokens arrive, and the per-message layout animations that would re-measure on every token are deliberately left out.
 
 ## Architecture
 
@@ -153,9 +185,12 @@ npm test          # 23 unit tests: chunking + retrieval + prompt building (node:
 npm run bench     # retrieval micro-benchmark
 npm run typecheck # route types + tsc
 npm run build
+
+# optional: end-to-end capture in headless Chrome (screenshots, demo GIF, frame pacing, reduced-motion check)
+npm i -D puppeteer-core jpeg-js gifenc && node scripts/capture.mjs https://localmind-tawny.vercel.app out
 ```
 
-The tests cover exact offset round-trips, size limits, overlap and full coverage, paragraph/sentence/word boundary preference, giant-token hard cuts, PDF page mapping, cosine and top-k correctness, store growth and compaction (vectors stay aligned after deletes), nearest-neighbour ranking, PCA, prompt formatting, history truncation, citation parsing, context budgeting, answer clean-up, and the extractive fallback. [CI](.github/workflows/ci.yml) runs the tests, benchmark, type check and production build on every push, and Vercel auto-deploys `main`.
+The tests cover exact offset round-trips, size limits, overlap and full coverage, paragraph/sentence/word boundary preference, giant-token hard cuts, PDF page mapping, cosine and top-k correctness, store growth and compaction (vectors stay aligned after deletes), nearest-neighbour ranking, PCA, prompt formatting, history truncation, citation parsing, context budgeting, answer clean-up (moving leading citations, dropping stray "not found" sentences and meta-commentary while keeping cited content), and the extractive fallback. [CI](.github/workflows/ci.yml) runs the tests, benchmark, type check and production build on every push, and Vercel auto-deploys `main`.
 
 ## Run locally
 
@@ -174,7 +209,9 @@ Generated answers need WebGPU: Chrome/Edge 113+ on desktop, recent Chrome on And
 ```
 src/
   app/                    Next.js shell (static page)
-  components/             LocalMindApp, HowItWorks, SourceViewer, Markdown, Icons
+  components/             LocalMindApp (shell), Hero, Chat, DocsPanel, ModelOrb, HowItWorks, SourceViewer, Markdown
+    fx/                   Aurora background, CountUp, shared spring presets
+    ui/                   shadcn/ui primitives (button, select, sheet, tooltip, sonner, skeleton)
   lib/
     chunk.ts              sentence-aware chunker (pure, tested)
     vector.ts             VectorStore, cosine, top-k, PCA (pure, tested)
@@ -189,7 +226,7 @@ bench/                    retrieval micro-benchmark
 
 ## Tech stack
 
-Next.js 16 · React 19 · TypeScript · Tailwind CSS v4 · [WebLLM](https://github.com/mlc-ai/web-llm) · [transformers.js](https://github.com/huggingface/transformers.js) · [pdf.js](https://github.com/mozilla/pdf.js) · idb-keyval · Web Workers · WebGPU · GitHub Actions · Vercel
+Next.js 16 · React 19 · TypeScript · Tailwind CSS v4 · [Motion](https://motion.dev) · [shadcn/ui](https://ui.shadcn.com) · sonner · Geist + Instrument Serif · [WebLLM](https://github.com/mlc-ai/web-llm) · [transformers.js](https://github.com/huggingface/transformers.js) · [pdf.js](https://github.com/mozilla/pdf.js) · idb-keyval · Web Workers · WebGPU · GitHub Actions · Vercel
 
 ## License
 

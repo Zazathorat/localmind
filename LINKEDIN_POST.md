@@ -21,9 +21,11 @@ Things I learned along the way:
 • Small models love to append "I couldn't find that…" to a perfectly good answer. A tested post-processor fixes it.
 • Graceful degradation matters: without WebGPU the app still searches on CPU and answers with cited quotes
 
-There's also a "How it works" panel that visualises retrieval live: per-stage timings, a similarity histogram, and a PCA map of the embedding space showing your question next to the chunks it pulled.
+There's also a "How it works" panel that visualises retrieval live: per-stage timings, a similarity histogram, and a PCA map of the embedding space where your question's neighbours fly out to meet it.
 
-Built with Next.js, TypeScript, Tailwind, WebLLM, transformers.js, pdf.js and Web Workers. It has 23 unit tests in CI and is hosted for free on Vercel.
+I spent real time on the feel, too: Framer Motion springs on every interaction, a glowing orb that fills as the model downloads, citation chips that pop open into the exact source passage, and a glassy aurora theme that respects reduced-motion settings. I measured it at an 8.1 ms p95 frame time while streaming tokens, so the GPU runs an LLM and the UI still holds 60 fps.
+
+Built with Next.js, TypeScript, Tailwind, shadcn/ui, Motion, WebLLM, transformers.js, pdf.js and Web Workers. It has 23 unit tests in CI and is hosted for free on Vercel.
 
 🔗 Try it (Chrome/Edge): https://localmind-tawny.vercel.app
 💻 Code: https://github.com/Zazathorat/localmind
@@ -38,4 +40,4 @@ I'm looking for software engineering / ML engineering internships, so if your te
 
 - **Built LocalMind, a privacy-first RAG app** that runs PDF parsing, embeddings, vector search and LLM inference entirely in the browser (Next.js, TypeScript, WebLLM, transformers.js, WebGPU). It streams cited answers at **~64 tokens/s with ~1 s time-to-first-token** on a laptop GPU, with zero server or API cost.
 - **Engineered the retrieval pipeline**: a sentence-aware chunker with exact offsets, an embedding Web Worker with WebGPU→WASM fallback, and a Float32Array cosine top-k store persisted in IndexedDB. Measured **<1 ms search over 1k chunks and ~8 ms over 10k**, with **73 ms query embedding**.
-- **Cut first-answer latency from ~30 s to under 1 s** by moving WebGPU shader compilation into a warm-up pass at model load. Shipped **23 unit tests** (node:test) and a GitHub Actions CI pipeline (tests, benchmark, type check, build) with auto-deploy to Vercel on every push.
+- **Cut first-answer latency from ~30 s to under 1 s** by moving WebGPU shader compilation into a warm-up pass at model load. Designed an animated, accessible UI (Motion, shadcn/ui) that holds a **p95 frame time of 8.1 ms (60 fps+) while streaming tokens**. Backed by **23 unit tests** and GitHub Actions CI with auto-deploy to Vercel.
