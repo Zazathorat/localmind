@@ -67,6 +67,7 @@ export interface GenerateResult {
 export class LocalLLM {
   private engine: MLCEngineInterface | null = null;
   modelId: string | null = null;
+  warmupMs = 0;
   private loadingId: string | null = null;
 
   get ready() {
@@ -85,6 +86,18 @@ export class LocalLLM {
         const worker = new Worker(new URL("../workers/llm.worker.ts", import.meta.url), { type: "module" });
         this.engine = await webllm.CreateWebWorkerMLCEngine(worker, modelId, { initProgressCallback: onProgress });
       }
+      // Warm-up: compiles the WebGPU prefill/decode pipelines now (behind the progress bar)
+      // instead of making the first real question wait ~30 s for shader compilation.
+      onProgress({ progress: 0.99, timeElapsed: 0, text: "Compiling GPU kernels (one-time warm-up)…" });
+      const t0 = performance.now();
+      await this.engine.chat.completions.create({
+        messages: [{ role: "user", content: "Reply with OK." }],
+        max_tokens: 4,
+        temperature: 0,
+      });
+      this.warmupMs = performance.now() - t0;
+      console.info(`[LocalMind] ${modelId} warm-up took ${this.warmupMs.toFixed(0)} ms`);
+      await this.engine.resetChat();
       this.modelId = modelId;
     } finally {
       this.loadingId = null;
@@ -110,6 +123,7 @@ export class LocalLLM {
       stream_options: { include_usage: true },
       temperature: 0.2,
       top_p: 0.9,
+      frequency_penalty: 0.5, // small models loop on list items without this
       max_tokens: 640,
     });
     for await (const chunk of stream) {

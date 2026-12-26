@@ -10,22 +10,35 @@ export interface ContextPassage {
 
 export const NOT_FOUND = "I couldn't find that in your documents.";
 
-export const SYSTEM_PROMPT = `You are LocalMind, a helpful assistant that answers questions using ONLY the provided context passages from the user's documents.
-Rules:
-- Cite every claim with the passage number in square brackets, e.g. [1] or [2][3].
-- Only if NONE of the passages are relevant, reply with exactly: "${NOT_FOUND}" — never add it after an answer.
-- Be concise: at most a few short paragraphs or a short list. Do not invent facts that are not in the passages.`;
+export const SYSTEM_PROMPT = `You are LocalMind, a helpful assistant. Answer the user's question using the numbered context passages from their documents.
+- Use only facts from the passages and cite them with their number in square brackets, like [1] or [2][3].
+- If the passages do not answer the question, say: "${NOT_FOUND}"
+- Keep it short: a few sentences or a brief list. Do not copy the passages or add facts that are not in them.`;
+
+const REFUSAL = /(?:^|(?<=[.!?\]]))\s*[^.!?\n]*\b(?:could ?n['’]?t|could not|can ?not|can['’]t|unable to|did ?n['’]?t|do ?n['’]?t)\s+(?:find|locate|know|see)\b[^.!?\n]*[.!?]?\s*$/i;
 
 /**
- * Small models sometimes append the "not found" sentence after a perfectly good, cited answer.
- * Drop it when the answer already cites passages.
+ * Small models sometimes append a "not found" sentence after a perfectly good, cited answer.
+ * Drop trailing refusal sentences when the rest of the answer already cites passages.
  */
 export function cleanAnswer(answer: string): string {
-  const trimmed = answer.trim();
-  if (extractCitations(trimmed).length === 0) return trimmed;
-  const re = /\s*I (?:could ?n['’]?t|could not|can ?not|can['’]t) find (?:that|this|the)?\s*(?:information|answer)?\s*in (?:your|the) documents\.?\s*/gi;
-  const cleaned = trimmed.replace(re, " ").trim();
-  return cleaned.length > 0 ? cleaned : trimmed;
+  let text = answer.trim();
+  // Small models like to lead with the citations ("[1][2]\nAnswer…"): move them to the end of the first paragraph.
+  const lead = /^((?:\s*\[\d+(?:\s*,\s*\d+)*\])+)\s*/.exec(text);
+  if (lead && text.length > lead[0].length) {
+    const cites = lead[1].replace(/\s+/g, "");
+    const body = text.slice(lead[0].length);
+    const brk = body.search(/\n\s*\n/);
+    text = brk === -1 ? `${body.trimEnd()} ${cites}` : `${body.slice(0, brk).trimEnd()} ${cites}${body.slice(brk)}`;
+  }
+  for (let i = 0; i < 3; i++) {
+    const m = REFUSAL.exec(text);
+    if (!m) break;
+    const rest = text.slice(0, m.index).trim();
+    if (extractCitations(rest).length === 0) break; // the refusal IS the answer
+    text = rest;
+  }
+  return text;
 }
 
 /** Rough token estimate (~4 chars/token for English) used for budgeting. */
@@ -48,8 +61,8 @@ export function fitToBudget<T extends { text: string }>(passages: T[], maxTokens
 
 export function formatContext(passages: ContextPassage[]): string {
   return passages
-    .map((p) => `[${p.n}] (${p.docName}${p.page ? `, p.${p.page}` : ""})\n${p.text}`)
-    .join("\n\n");
+    .map((p) => `<passage id="${p.n}" source="${p.docName}${p.page ? `, p.${p.page}` : ""}">\n${p.text}\n</passage>`)
+    .join("\n");
 }
 
 export interface ChatTurn {
@@ -69,7 +82,7 @@ export function buildMessages(
     ...recent,
     {
       role: "user",
-      content: `Context passages:\n\n${formatContext(passages)}\n\n---\nQuestion: ${question}\nAnswer with citations like [1].`,
+      content: `${formatContext(passages)}\n\nQuestion: ${question}\nAnswer briefly, citing passage ids like [1]:`,
     },
   ];
 }

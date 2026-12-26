@@ -81,8 +81,8 @@ test("prompt includes numbered passages and the question", () => {
   ]);
   assert.equal(msgs[0].role, "system");
   const last = msgs.at(-1)!.content;
-  assert.match(last, /\[1\] \(handbook\.md\)/);
-  assert.match(last, /\[2\] \(faq\.pdf, p\.3\)/);
+  assert.match(last, /<passage id="1" source="handbook\.md">\nPTO is paid time off\.\n<\/passage>/);
+  assert.match(last, /<passage id="2" source="faq\.pdf, p\.3">/);
   assert.match(last, /Question: What is PTO\?/);
 });
 
@@ -108,7 +108,10 @@ test("cleanAnswer strips a trailing not-found sentence from cited answers only",
     cleanAnswer("You get 24 days [1].\n\nI couldn't find that information in your documents."),
     "You get 24 days [1].",
   );
+  assert.equal(cleanAnswer("You get 24 days [1]. I don't know anything else about this."), "You get 24 days [1].");
   assert.equal(cleanAnswer("I couldn't find that in your documents."), "I couldn't find that in your documents.");
+  assert.equal(cleanAnswer("Payroll runs on the 25th [2]."), "Payroll runs on the 25th [2].");
+  assert.equal(cleanAnswer("[1][2]\nYou get 24 days.\n\nMore text."), "You get 24 days. [1][2]\n\nMore text.");
 });
 
 test("extractive fallback picks overlapping sentences with citations", () => {
