@@ -113,6 +113,7 @@ test("cleanAnswer strips a trailing not-found sentence from cited answers only",
   assert.equal(cleanAnswer("Payroll runs on the 25th [2]."), "Payroll runs on the 25th [2].");
   assert.equal(cleanAnswer("[1][2]\nYou get 24 days.\n\nMore text."), "You get 24 days. [1][2]\n\nMore text.");
   assert.equal(cleanAnswer("[1] Per passage [1], 30 days [1]."), "Per passage [1], 30 days [1].");
+  assert.equal(cleanAnswer("Fast buffers [1].\n\n[2] Quantisation helps too."), "Fast buffers [1].\n\nQuantisation helps too. [2]");
   assert.equal(cleanAnswer("It is 30 days [2] [2][3]."), "It is 30 days [2][3].");
   assert.equal(
     cleanAnswer("- Faster buffers [1]\n- Shared memory [3]\n\nNote: The passage does not provide a direct answer to the question."),

@@ -24,18 +24,21 @@ const REFUSAL =
  */
 export function cleanAnswer(answer: string): string {
   let text = answer.trim();
-  // Small models like to lead with the citations ("[1][2]\nAnswer…"): move them to the end of the first paragraph.
-  const lead = /^((?:\s*\[\d+(?:\s*,\s*\d+)*\])+)\s*/.exec(text);
-  if (lead && text.length > lead[0].length) {
-    const body = text.slice(lead[0].length);
-    const already = new Set(extractCitations(body));
-    const cites = extractCitations(lead[1])
-      .filter((n) => !already.has(n))
-      .map((n) => `[${n}]`)
-      .join("");
-    const brk = body.search(/\n\s*\n/);
-    text = !cites ? body : brk === -1 ? `${body.trimEnd()} ${cites}` : `${body.slice(0, brk).trimEnd()} ${cites}${body.slice(brk)}`;
-  }
+  // Small models like to lead a paragraph with its citations ("[1][2]\nAnswer…"): move them to the paragraph's end.
+  text = text
+    .split(/\n\s*\n/)
+    .map((par) => {
+      const lead = /^((?:\s*\[\d+(?:\s*,\s*\d+)*\])+)\s*/.exec(par);
+      if (!lead || par.length <= lead[0].length) return par;
+      const body = par.slice(lead[0].length);
+      const already = new Set(extractCitations(body));
+      const cites = extractCitations(lead[1])
+        .filter((n) => !already.has(n))
+        .map((n) => `[${n}]`)
+        .join("");
+      return cites ? `${body.trimEnd()} ${cites}` : body;
+    })
+    .join("\n\n");
   // Drop meta-commentary about the passages ("There is no mention of X in passage 2.") wherever it appears.
   const META_NEG = /\b(?:no mention|not (?:mention(?:ed)?|provide[ds]?|contain(?:ed)?|include[ds]?|say|state[ds]?|specif(?:y|ied))|does ?n['’]?t|do ?n['’]?t|did ?n['’]?t)\b/i;
   const stripped = text
