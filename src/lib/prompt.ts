@@ -15,7 +15,8 @@ export const SYSTEM_PROMPT = `You are LocalMind, a helpful assistant. Answer the
 - If the passages do not answer the question, say: "${NOT_FOUND}"
 - Keep it short: a few sentences or a brief list. Do not copy the passages or add facts that are not in them.`;
 
-const REFUSAL = /(?:^|(?<=[.!?\]]))\s*[^.!?\n]*\b(?:could ?n['’]?t|could not|can ?not|can['’]t|unable to|did ?n['’]?t|do ?n['’]?t)\s+(?:find|locate|know|see)\b[^.!?\n]*[.!?]?\s*$/i;
+const REFUSAL =
+  /(?:^|(?<=[.!?\]]))\s*[^.!?\n]*\b(?:(?:could ?n['’]?t|could not|can ?not|can['’]t|unable to|did ?n['’]?t|do ?n['’]?t)\s+(?:find|locate|know|see)|(?:does|do|did) ?(?:n['’]?t|not) (?:provide|mention|contain|state|include|specify|give|answer)|(?:is|are|was) ?(?:n['’]?t|not) (?:mentioned|provided|specified|stated))\b[^.!?\n]*[.!?]?\s*$/i;
 
 /**
  * Small models sometimes append a "not found" sentence after a perfectly good, cited answer.
@@ -26,14 +27,21 @@ export function cleanAnswer(answer: string): string {
   // Small models like to lead with the citations ("[1][2]\nAnswer…"): move them to the end of the first paragraph.
   const lead = /^((?:\s*\[\d+(?:\s*,\s*\d+)*\])+)\s*/.exec(text);
   if (lead && text.length > lead[0].length) {
-    const cites = lead[1].replace(/\s+/g, "");
     const body = text.slice(lead[0].length);
+    const already = new Set(extractCitations(body));
+    const cites = extractCitations(lead[1])
+      .filter((n) => !already.has(n))
+      .map((n) => `[${n}]`)
+      .join("");
     const brk = body.search(/\n\s*\n/);
-    text = brk === -1 ? `${body.trimEnd()} ${cites}` : `${body.slice(0, brk).trimEnd()} ${cites}${body.slice(brk)}`;
+    text = !cites ? body : brk === -1 ? `${body.trimEnd()} ${cites}` : `${body.slice(0, brk).trimEnd()} ${cites}${body.slice(brk)}`;
   }
+  // Collapse repeated identical citations: "[1][1]" / "[1] [1]" -> "[1]".
+  text = text.replace(/(\[\d+\])(?:\s*\1)+/g, "$1");
   for (let i = 0; i < 3; i++) {
     const m = REFUSAL.exec(text);
     if (!m) break;
+    if (extractCitations(m[0]).length > 0) break; // a cited "does not include X [2]" is real content
     const rest = text.slice(0, m.index).trim();
     if (extractCitations(rest).length === 0) break; // the refusal IS the answer
     text = rest;

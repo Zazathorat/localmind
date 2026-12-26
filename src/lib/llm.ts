@@ -10,10 +10,10 @@ export interface ModelOption {
 }
 
 export const MODELS: ModelOption[] = [
-  { id: "Llama-3.2-1B-Instruct", label: "Llama 3.2 1B", sizeMB: 880, note: "Best quality/speed balance" },
-  { id: "Qwen2.5-1.5B-Instruct", label: "Qwen 2.5 1.5B", sizeMB: 1630, note: "Smartest, needs more VRAM" },
-  { id: "Qwen2.5-0.5B-Instruct", label: "Qwen 2.5 0.5B", sizeMB: 950, note: "Fastest, lighter answers" },
-  { id: "SmolLM2-360M-Instruct", label: "SmolLM2 360M", sizeMB: 380, note: "Tiny, for weak GPUs" },
+  { id: "Llama-3.2-1B-Instruct", label: "Llama 3.2 1B", sizeMB: 880, note: "fastest" },
+  { id: "Qwen2.5-1.5B-Instruct", label: "Qwen 2.5 1.5B", sizeMB: 1630, note: "most accurate" },
+  { id: "Qwen2.5-0.5B-Instruct", label: "Qwen 2.5 0.5B", sizeMB: 950, note: "light" },
+  { id: "SmolLM2-360M-Instruct", label: "SmolLM2 360M", sizeMB: 380, note: "tiny GPUs" },
 ];
 
 export interface GPUInfo {

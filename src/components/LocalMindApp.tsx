@@ -1,30 +1,55 @@
 "use client";
 
+import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import type { InitProgressReport } from "@mlc-ai/web-llm";
+import { ArrowUp, Cpu, Library, Microscope, ShieldCheck, Sparkles, Square, Trash2, Upload, Zap } from "lucide-react";
+import { toast } from "sonner";
 import { Embedder, type EmbedderStatus } from "@/lib/embedder";
 import { detectWebGPU, LocalLLM, MODELS, mlcModelId, type GPUInfo } from "@/lib/llm";
 import { RagIndex, type IndexProgress } from "@/lib/rag";
 import { buildMessages, cleanAnswer, extractiveAnswer, fitToBudget, type ChatTurn } from "@/lib/prompt";
 import { clearDocs, deleteDoc, loadAll, loadChat, saveChat, saveDoc, uid } from "@/lib/db";
 import { kindOf } from "@/lib/parse";
+import { celebrate, originOf } from "@/lib/celebrate";
 import type { ChatMessage, DocRecord, LoadProgress, RetrievalTrace, Source } from "@/lib/types";
-import { Markdown } from "./Markdown";
-import { SourceViewer } from "./SourceViewer";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AssistantMessage, UserBubble } from "./Chat";
+import { DocsPanel } from "./DocsPanel";
+import { Hero } from "./Hero";
 import { HowItWorks } from "./HowItWorks";
-import { IconBrain, IconCpu, IconFile, IconGithub, IconSend, IconShield, IconSpark, IconStop, IconTrash, IconUpload } from "./Icons";
+import { ModelOrb } from "./ModelOrb";
+import { SourceViewer } from "./SourceViewer";
+import { Aurora } from "./fx/Aurora";
+import { CountUp } from "./fx/CountUp";
+import { Lift, rise, spring, stagger } from "./fx/Springy";
+import { IconBrain, IconGithub } from "./Icons";
 
 const REPO_URL = "https://github.com/Zazathorat/localmind";
 const SAMPLES = ["/samples/acme-orbital-handbook.md", "/samples/webgpu-field-notes.md"];
 const SUGGESTIONS = [
-  "How many vacation days do new employees get?",
-  "What is the policy for working remotely from another country?",
-  "Why is WebGPU faster than WebGL for ML inference?",
-  "Summarise the expense reimbursement rules.",
+  { q: "How many vacation days do new employees get?", icon: <Sparkles className="size-4" /> },
+  { q: "What is the policy for working remotely from another country?", icon: <ShieldCheck className="size-4" /> },
+  { q: "Why is WebGPU faster than WebGL for ML inference?", icon: <Zap className="size-4" /> },
+  { q: "Summarise the expense reimbursement rules.", icon: <Microscope className="size-4" /> },
 ];
 const MODEL_KEY = "localmind:model";
 
 type Panel = { kind: "source"; source: Source } | { kind: "how" } | null;
+
+function useMedia(query: string, initial = true) {
+  const [match, setMatch] = useState(initial);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setMatch(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return match;
+}
 
 export default function LocalMindApp() {
   const embedderRef = useRef<Embedder | null>(null);
@@ -45,10 +70,17 @@ export default function LocalMindApp() {
   const [panel, setPanel] = useState<Panel>(null);
   const [trace, setTrace] = useState<RetrievalTrace | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
   const [liveTps, setLiveTps] = useState<number | null>(null);
+  const [loadingSamples, setLoadingSamples] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const readyRef = useRef<HTMLSpanElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const celebrated = useRef(false);
+  // Inline side panel only when there is room for sidebar + chat + panel; otherwise it opens as a sheet.
+  const isDesktop = useMedia("(min-width: 1280px)");
+  const isTablet = useMedia("(min-width: 768px)");
 
   const index = () => (indexRef.current ??= new RagIndex());
   const embedder = () => {
@@ -75,7 +107,6 @@ export default function LocalMindApp() {
       setChunkCount(index().store.size);
       setMessages(chat);
       setHydrated(true);
-      // Pre-load the small embedding model in the background so the first query is fast.
       if (store.docs.length) embedder().init().catch(() => {});
     })();
     return () => {
@@ -88,50 +119,72 @@ export default function LocalMindApp() {
   }, [messages, hydrated]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 5000);
-    return () => clearTimeout(t);
-  }, [toast]);
+    const el = scrollRef.current;
+    if (!el) return;
+    // Only auto-follow when the user is already near the bottom.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 240) el.scrollTo({ top: el.scrollHeight, behavior: busy ? "auto" : "smooth" });
+  }, [messages, busy]);
 
   // ---- documents ----
-  const addFiles = useCallback(async (files: File[]) => {
+  const addFiles = useCallback(async (files: File[], quiet = false) => {
     const ok = files.filter((f) => kindOf(f.name));
-    if (ok.length < files.length) setToast("Skipped unsupported files — use PDF, Markdown or .txt");
+    if (ok.length < files.length) toast.warning("Skipped unsupported files", { description: "LocalMind reads PDF, Markdown and .txt files." });
+    let added = 0;
+    let chunks = 0;
+    let ms = 0;
     for (const file of ok) {
       try {
         const { doc, stored } = await index().addFile(file, embedder(), setIndexing);
         await saveDoc(doc, stored);
         setDocs((d) => [...d, doc]);
         setChunkCount(index().store.size);
+        added++;
+        chunks += doc.chunkCount;
+        ms += doc.timings?.embedMs ?? 0;
       } catch (e) {
-        setToast(`Couldn't index ${file.name}: ${(e as Error).message}`);
+        toast.error(`Couldn't index ${file.name}`, { description: (e as Error).message });
       }
     }
     setIndexing(null);
+    if (added && !quiet) {
+      toast.success(`Indexed ${added} document${added > 1 ? "s" : ""}`, {
+        description: `${chunks} chunks embedded in ${ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`}, all on this device.`,
+      });
+    }
+    return added;
   }, []);
 
   const loadSamples = async () => {
-    const files = await Promise.all(
-      SAMPLES.map(async (url) => {
-        const res = await fetch(url);
-        const blob = await res.blob();
-        return new File([blob], url.split("/").pop()!, { type: "text/markdown" });
-      }),
-    );
-    const existing = new Set(docs.map((d) => d.name));
-    await addFiles(files.filter((f) => !existing.has(f.name)));
+    setLoadingSamples(true);
+    try {
+      const files = await Promise.all(
+        SAMPLES.map(async (url) => {
+          const res = await fetch(url);
+          const blob = await res.blob();
+          return new File([blob], url.split("/").pop()!, { type: "text/markdown" });
+        }),
+      );
+      const existing = new Set(docs.map((d) => d.name));
+      const fresh = files.filter((f) => !existing.has(f.name));
+      if (fresh.length === 0) {
+        toast("Sample docs are already in your library");
+        return;
+      }
+      const added = await addFiles(fresh);
+      if (added) celebrate();
+    } finally {
+      setLoadingSamples(false);
+    }
   };
 
   const removeDoc = async (id: string) => {
+    const name = index().docs.get(id)?.name;
     index().remove(id);
     await deleteDoc(id);
     setDocs((d) => d.filter((x) => x.id !== id));
     setChunkCount(index().store.size);
     if (panel?.kind === "source" && panel.source.docId === id) setPanel(null);
+    toast(`Removed ${name ?? "document"}`, { icon: <Trash2 className="size-4" /> });
   };
 
   const wipe = async () => {
@@ -143,6 +196,7 @@ export default function LocalMindApp() {
     setMessages([]);
     setTrace(null);
     setPanel(null);
+    toast.success("All local data cleared");
   };
 
   const onDrop = (e: DragEvent) => {
@@ -153,20 +207,26 @@ export default function LocalMindApp() {
 
   // ---- model ----
   const modelId = gpu ? mlcModelId(modelBase, gpu.f16) : null;
-  const modelLabel = MODELS.find((m) => m.id === modelBase)?.label ?? modelBase;
+  const model = MODELS.find((m) => m.id === modelBase) ?? MODELS[0];
+  const modelLabel = model.label;
+  const sizeLabel = model.sizeMB >= 1000 ? `${(model.sizeMB / 1000).toFixed(1)} GB` : `${model.sizeMB} MB`;
 
   const ensureModel = async (): Promise<boolean> => {
     if (!gpu?.ok || !modelId) return false;
     if (llm().ready && llm().modelId === modelId) return true;
     setLlmStatus({ stage: "loading", progress: 0, text: `Preparing ${modelLabel}…` });
     try {
-      await llm().load(modelId, (r: InitProgressReport) =>
-        setLlmStatus({ stage: "loading", progress: r.progress, text: r.text }),
-      );
+      await llm().load(modelId, (r: InitProgressReport) => setLlmStatus({ stage: "loading", progress: r.progress, text: r.text }));
       setLlmStatus({ stage: "ready", progress: 1, text: `${modelLabel} ready` });
+      toast.success(`${modelLabel} is ready`, { description: "Running on your GPU. Cached for next time." });
+      if (!celebrated.current) {
+        celebrated.current = true;
+        requestAnimationFrame(() => celebrate(originOf(readyRef.current)));
+      }
       return true;
     } catch (e) {
       setLlmStatus({ stage: "error", progress: 0, text: (e as Error).message });
+      toast.error("Model failed to load", { description: `${(e as Error).message}. Try a smaller model.` });
       return false;
     }
   };
@@ -174,25 +234,25 @@ export default function LocalMindApp() {
   const changeModel = (id: string) => {
     setModelBase(id);
     localStorage.setItem(MODEL_KEY, id);
-    if (llmStatus.stage === "ready") setLlmStatus({ stage: "idle", progress: 0, text: "" });
+    if (llmStatus.stage === "ready" || llmStatus.stage === "error") setLlmStatus({ stage: "idle", progress: 0, text: "" });
   };
 
   // ---- ask ----
-  const ask = async (q: string) => {
+  const ask = async (q: string, replaceId?: string) => {
     const question = q.trim();
     if (!question || busy) return;
     if (index().store.size === 0) {
-      setToast("Add a document first (or load the sample docs).");
+      toast("Add a document first", { description: "Upload your own or load the sample docs.", icon: <Library className="size-4" /> });
       return;
     }
     setInput("");
+    if (inputRef.current) inputRef.current.style.height = "";
     setBusy(true);
-    const userMsg: ChatMessage = { id: uid(), role: "user", content: question, createdAt: Date.now() };
     const botId = uid();
-    const history: ChatTurn[] = messages
-      .filter((m) => !m.error)
-      .map((m) => ({ role: m.role, content: m.content }));
-    setMessages((m) => [...m, userMsg, { id: botId, role: "assistant", content: "", createdAt: Date.now() }]);
+    const prior = replaceId ? messages.slice(0, messages.findIndex((m) => m.id === replaceId) - 1) : messages;
+    const history: ChatTurn[] = prior.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }));
+    const userMsg: ChatMessage = { id: uid(), role: "user", content: question, createdAt: Date.now() };
+    setMessages(() => [...prior, userMsg, { id: botId, role: "assistant", content: "", createdAt: Date.now() }]);
     const patch = (p: Partial<ChatMessage>) => setMessages((ms) => ms.map((m) => (m.id === botId ? { ...m, ...p } : m)));
 
     try {
@@ -204,22 +264,24 @@ export default function LocalMindApp() {
 
       const canGenerate = await ensureModel();
       if (!canGenerate) {
-        patch({
-          content: extractiveAnswer(question, sources),
-          stats: { mode: "extractive", ...base },
-        });
+        patch({ content: extractiveAnswer(question, sources), stats: { mode: "extractive", ...base } });
         return;
       }
 
       const t0 = performance.now();
       let tokens = 0;
+      let lastPaint = 0;
       const res = await llm().generate(buildMessages(question, sources, history) as never, (text) => {
         tokens++;
-        const dt = (performance.now() - t0) / 1000;
-        if (dt > 0.3) setLiveTps(tokens / dt);
-        patch({ content: text });
+        const now = performance.now();
+        const dt = (now - t0) / 1000;
+        // Throttle React updates to ~30/s while streaming to keep the UI at 60 fps.
+        if (now - lastPaint > 33) {
+          lastPaint = now;
+          if (dt > 0.3) setLiveTps(tokens / dt);
+          patch({ content: text });
+        }
       });
-      setLiveTps(null);
       patch({
         content: cleanAnswer(res.text) || "(no answer)",
         stats: {
@@ -249,12 +311,48 @@ export default function LocalMindApp() {
 
   const lastStats = [...messages].reverse().find((m) => m.stats)?.stats;
   const openSource = (s: Source) => setPanel({ kind: "source", source: s });
-
   const getVectors = () => {
     const st = index().store;
     const items = st.all();
     return { ids: items.map((c) => c.id), vecs: items.map((_, i) => st.vector(i)) };
   };
+  const pickFiles = () => fileRef.current?.click();
+
+  const panelBody =
+    panel?.kind === "source" ? (
+      <SourceViewer source={panel.source} doc={index().docs.get(panel.source.docId)} onClose={() => setPanel(null)} />
+    ) : panel?.kind === "how" ? (
+      <HowItWorks
+        trace={trace}
+        stats={lastStats}
+        getVectors={getVectors}
+        chunkCount={chunkCount}
+        docCount={docs.length}
+        embedDevice={embedStatus.device}
+        modelLabel={modelLabel}
+        onCite={openSource}
+        onClose={() => setPanel(null)}
+      />
+    ) : null;
+
+  const docsPanel = (
+    <DocsPanel
+      docs={docs}
+      hydrated={hydrated}
+      chunkCount={chunkCount}
+      indexing={indexing}
+      dragging={dragging}
+      embedDevice={embedStatus.device}
+      onPick={pickFiles}
+      onRemove={removeDoc}
+      onSamples={loadSamples}
+      onWipe={wipe}
+    />
+  );
+
+  const showHero = hydrated && messages.length === 0 && docs.length === 0 && !indexing;
+  const showSuggestions = hydrated && messages.length === 0 && (docs.length > 0 || !!indexing);
+  const tps = liveTps ?? lastStats?.decodeTokPerSec;
 
   return (
     <div
@@ -264,203 +362,270 @@ export default function LocalMindApp() {
         setDragging(true);
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false);
+        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
       }}
       onDrop={onDrop}
     >
+      <Aurora />
+
       {/* ---------- header ---------- */}
-      <header className="z-10 flex flex-wrap items-center gap-3 border-b border-white/10 bg-zinc-950/80 px-4 py-3 backdrop-blur">
-        <div className="flex items-center gap-2">
-          <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-violet-500 to-emerald-400 text-zinc-950 shadow-lg shadow-violet-500/20">
-            <IconBrain />
+      <motion.header
+        initial={{ y: -20, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        transition={spring.soft}
+        className="z-20 flex items-center gap-2 border-b border-white/8 bg-zinc-950/40 px-3 py-2.5 backdrop-blur-xl sm:gap-3 sm:px-5"
+      >
+        <motion.a href="/" whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }} className="flex items-center gap-2.5">
+          <motion.div
+            className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-violet-400 via-fuchsia-400 to-emerald-300 text-zinc-950 shadow-[0_6px_24px_-6px_rgba(139,92,246,0.9)]"
+            whileHover={{ rotate: -8 }}
+            transition={spring.bouncy}
+          >
+            <IconBrain width={18} height={18} />
+          </motion.div>
+          <div className="hidden leading-tight sm:block">
+            <div className="font-display text-[22px] leading-none text-white">LocalMind</div>
+            <div className="text-[11px] text-zinc-400">private AI for your documents</div>
           </div>
-          <div>
-            <h1 className="text-[15px] leading-tight font-semibold text-white">LocalMind</h1>
-            <p className="text-[11px] leading-tight text-zinc-400">Chat with your docs. Nothing leaves your device.</p>
-          </div>
-        </div>
-        <span className="hidden items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-300 ring-1 ring-emerald-400/30 sm:inline-flex">
-          <IconShield width={14} height={14} /> 100% on-device · no API keys
+        </motion.a>
+
+        <span className="glass hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] text-emerald-200 xl:inline-flex">
+          <ShieldCheck className="size-3.5" /> 100% on-device
         </span>
 
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
           {gpu?.ok && (
-            <span className="hidden items-center gap-1.5 text-xs text-zinc-400 md:inline-flex" title="WebGPU adapter">
-              <IconCpu width={14} height={14} /> {gpu.adapter}
-              {!gpu.f16 && " · f32"}
-            </span>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="hidden cursor-default items-center gap-1.5 rounded-full px-2 py-1 text-xs text-zinc-400 md:inline-flex">
+                  <Cpu className="size-3.5" /> {gpu.adapter}
+                  {!gpu.f16 && " · f32"}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>WebGPU adapter{gpu.f16 ? " · shader-f16 supported" : ""}</TooltipContent>
+            </Tooltip>
           )}
-          <TpsBadge live={liveTps} last={lastStats?.decodeTokPerSec} />
-          <select
-            value={modelBase}
-            onChange={(e) => changeModel(e.target.value)}
-            disabled={!gpu?.ok || llmStatus.stage === "loading" || busy}
-            className="rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-200 outline-none focus:border-violet-400 disabled:opacity-50"
-            aria-label="Model"
-          >
-            {MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label} · ~{m.sizeMB >= 1000 ? `${(m.sizeMB / 1000).toFixed(1)} GB` : `${m.sizeMB} MB`}
-              </option>
-            ))}
-          </select>
-          {llmStatus.stage === "ready" && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-500/10 px-2.5 py-1 text-xs text-violet-200 ring-1 ring-violet-400/30">
-              <span className="h-1.5 w-1.5 rounded-full bg-violet-400" /> model ready
-            </span>
-          )}
-          {gpu?.ok && llmStatus.stage !== "ready" && (
-            <button
-              onClick={ensureModel}
-              disabled={llmStatus.stage === "loading"}
-              className="rounded-lg bg-violet-500 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-violet-400 disabled:opacity-60"
-            >
-              {llmStatus.stage === "loading" ? "Loading…" : "Load model"}
-            </button>
-          )}
-          <button
+
+          <AnimatePresence>
+            {tps ? (
+              <motion.span
+                key="tps"
+                initial={{ scale: 0.5, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.5, opacity: 0 }}
+                transition={spring.bouncy}
+                className="glass hidden items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-xs text-emerald-300 sm:inline-flex"
+                title={liveTps ? "live decode speed" : "last answer decode speed"}
+              >
+                <span className={`size-1.5 rounded-full ${liveTps ? "animate-pulse bg-emerald-400" : "bg-emerald-600"}`} />
+                <CountUp value={tps} decimals={1} duration={0.4} /> <span className="max-sm:hidden">tok/s</span>
+              </motion.span>
+            ) : null}
+          </AnimatePresence>
+
+          <Select value={modelBase} onValueChange={changeModel} disabled={!gpu?.ok || llmStatus.stage === "loading" || busy}>
+            <SelectTrigger size="sm" className="glass h-8 w-[124px] rounded-xl border-0 text-xs sm:w-[170px] sm:text-sm" aria-label="Model">
+              <SelectValue>{modelLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectContent position="popper" className="glass-strong rounded-xl">
+              {MODELS.map((m) => (
+                <SelectItem key={m.id} value={m.id} className="rounded-lg">
+                  <span className="font-medium">{m.label}</span>
+                  <span className="ml-1.5 text-xs text-zinc-500">
+                    {m.sizeMB >= 1000 ? `${(m.sizeMB / 1000).toFixed(1)} GB` : `${m.sizeMB} MB`} · {m.note}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <AnimatePresence mode="popLayout">
+            {llmStatus.stage === "ready" ? (
+              <motion.span
+                key="ready"
+                ref={readyRef}
+                initial={{ scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0, opacity: 0 }}
+                transition={spring.bouncy}
+                className="inline-flex items-center gap-1.5 rounded-full bg-violet-500/15 px-2.5 py-1 text-xs text-violet-100 ring-1 ring-violet-400/40"
+              >
+                <span className="size-1.5 rounded-full bg-violet-300 shadow-[0_0_8px_rgba(196,181,253,0.9)]" />
+                <span className="max-sm:hidden">model ready</span>
+              </motion.span>
+            ) : gpu?.ok ? (
+              <motion.button
+                key="load"
+                initial={{ scale: 0.8, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.8, opacity: 0 }}
+                whileHover={{ y: -1.5, scale: 1.04 }}
+                whileTap={{ scale: 0.94 }}
+                transition={spring.snappy}
+                onClick={ensureModel}
+                disabled={llmStatus.stage === "loading"}
+                aria-label="Load model"
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-500 px-2.5 text-xs sm:px-3 font-semibold text-white shadow-[0_8px_24px_-8px_rgba(168,85,247,0.9)] disabled:opacity-60 sm:text-sm"
+              >
+                <Zap className="size-3.5" />
+                {llmStatus.stage === "loading" ? <span className="max-sm:hidden">Loading…</span> : <span className="max-sm:hidden">Load model</span>}
+              </motion.button>
+            ) : null}
+          </AnimatePresence>
+
+          <motion.button
+            whileHover={{ y: -1.5 }}
+            whileTap={{ scale: 0.94 }}
             onClick={() => setPanel(panel?.kind === "how" ? null : { kind: "how" })}
-            className={`rounded-lg px-3 py-1.5 text-sm ring-1 transition ${panel?.kind === "how" ? "bg-white/10 text-white ring-white/20" : "text-zinc-300 ring-white/10 hover:bg-white/5"}`}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-sm transition-colors ${panel?.kind === "how" ? "bg-white/12 text-white ring-1 ring-white/20" : "glass text-zinc-200"}`}
+            aria-label="How it works"
           >
-            How it works
-          </button>
-          <a href={REPO_URL} target="_blank" rel="noreferrer" className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/5 hover:text-white" aria-label="Source on GitHub">
+            <Microscope className="size-4" />
+            <span className="hidden md:inline">How it works</span>
+          </motion.button>
+
+          <motion.button
+            whileHover={{ y: -1.5 }}
+            whileTap={{ scale: 0.94 }}
+            onClick={() => setDocsOpen(true)}
+            className="glass relative inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-sm text-zinc-200 md:hidden"
+            aria-label="Library"
+          >
+            <Library className="size-4" />
+            {docs.length > 0 && (
+              <motion.span key={docs.length} initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring.bouncy} className="absolute -top-1.5 -right-1.5 grid size-4 place-items-center rounded-full bg-violet-500 font-mono text-[10px] text-white">
+                {docs.length}
+              </motion.span>
+            )}
+          </motion.button>
+
+          <motion.a whileHover={{ y: -1.5, rotate: -6 }} whileTap={{ scale: 0.9 }} href={REPO_URL} target="_blank" rel="noreferrer" className="hidden rounded-xl p-1.5 text-zinc-400 hover:text-white sm:block" aria-label="Source on GitHub">
             <IconGithub />
-          </a>
+          </motion.a>
         </div>
-      </header>
+      </motion.header>
 
-      {/* ---------- progress bars ---------- */}
-      {llmStatus.stage === "loading" && <ProgressBar label={llmStatus.text} value={llmStatus.progress} color="violet" />}
-      {llmStatus.stage === "error" && (
-        <div className="bg-rose-500/10 px-4 py-2 text-sm text-rose-200">Model failed to load: {llmStatus.text}. Try a smaller model.</div>
-      )}
-      {embedStatus.stage === "loading" && <ProgressBar label={embedStatus.text} value={embedStatus.progress} color="emerald" />}
-      {indexing && (
-        <ProgressBar
-          label={`${indexing.phase === "embedding" ? "Embedding" : indexing.phase === "parsing" ? "Parsing" : "Chunking"} ${indexing.name}${indexing.phase === "embedding" ? ` · ${indexing.done}/${indexing.total} chunks` : ""}`}
-          value={indexing.total ? indexing.done / indexing.total : 0}
-          color="emerald"
-        />
-      )}
-
-      {gpu && !gpu.ok && (
-        <div className="border-b border-amber-400/20 bg-amber-400/10 px-4 py-2.5 text-sm text-amber-100">
-          <strong className="font-semibold">WebGPU isn&apos;t available here</strong> — {gpu.reason} LocalMind still indexes and searches your
-          documents on the CPU (WebAssembly) and answers with the most relevant quoted passages. For generated answers, open this page in{" "}
-          <strong>Chrome or Edge 113+</strong> on desktop (or Safari 26+), with hardware acceleration enabled.
-        </div>
-      )}
+      {/* ---------- WebGPU notice ---------- */}
+      <AnimatePresence>
+        {gpu && !gpu.ok && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="z-10 overflow-hidden border-b border-amber-300/20 bg-amber-400/[0.08] backdrop-blur-xl"
+          >
+            <div className="flex items-start gap-3 px-4 py-3 text-sm text-amber-100 sm:px-5">
+              <div className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-amber-400/15 text-amber-200 ring-1 ring-amber-300/30">
+                <Cpu className="size-4" />
+              </div>
+              <p className="leading-relaxed">
+                <strong className="font-semibold">WebGPU isn&apos;t available here.</strong> {gpu.reason} LocalMind still indexes and searches your documents on the CPU (WebAssembly) and answers with the most relevant quoted passages. For generated answers, open this page in <strong>Chrome or Edge 113+</strong> on desktop (or Safari 26+) with hardware acceleration on.
+              </p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="flex min-h-0 flex-1">
-        {/* ---------- sidebar ---------- */}
-        <aside className="hidden w-72 shrink-0 flex-col border-r border-white/10 bg-zinc-950/40 md:flex">
-          <div className="p-3">
-            <button
-              onClick={() => fileRef.current?.click()}
-              className={`flex w-full flex-col items-center gap-1.5 rounded-xl border border-dashed px-3 py-5 text-center transition ${dragging ? "border-violet-400 bg-violet-500/10" : "border-white/15 hover:border-violet-400/60 hover:bg-white/[0.03]"}`}
-            >
-              <IconUpload className="text-violet-300" />
-              <span className="text-sm font-medium text-zinc-200">Drop files or click to upload</span>
-              <span className="text-xs text-zinc-500">PDF · Markdown · TXT</span>
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              multiple
-              accept=".pdf,.md,.markdown,.txt,.text"
-              className="hidden"
-              onChange={(e) => {
-                addFiles(Array.from(e.target.files ?? []));
-                e.target.value = "";
-              }}
-            />
-          </div>
-          <div className="flex items-center justify-between px-4 pb-1 text-xs font-semibold tracking-wider text-zinc-500 uppercase">
-            <span>Documents</span>
-            <span className="font-mono normal-case">{chunkCount} chunks</span>
-          </div>
-          <div className="flex-1 space-y-1 overflow-y-auto px-2">
-            {docs.length === 0 && hydrated && (
-              <div className="m-2 rounded-lg bg-white/[0.03] p-3 text-xs text-zinc-400 ring-1 ring-white/5">
-                No documents yet.{" "}
-                <button onClick={loadSamples} className="text-violet-300 underline-offset-2 hover:underline">
-                  Load two sample docs
-                </button>{" "}
-                to try it out.
+        {/* ---------- sidebar (desktop) ---------- */}
+        <motion.aside
+          initial={{ x: -24, opacity: 0 }}
+          animate={{ x: 0, opacity: 1 }}
+          transition={{ ...spring.soft, delay: 0.1 }}
+          className="hidden w-72 shrink-0 border-r border-white/8 bg-zinc-950/30 backdrop-blur-xl md:block"
+        >
+          {docsPanel}
+        </motion.aside>
+
+        {/* ---------- main ---------- */}
+        <main className="relative flex min-w-0 flex-1 flex-col">
+          {/* model download orb */}
+          <AnimatePresence>
+            {llmStatus.stage === "loading" && (
+              <motion.div
+                initial={{ opacity: 0, y: -24, scale: 0.92 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -16, scale: 0.9, transition: { duration: 0.25 } }}
+                transition={spring.bouncy}
+                className="pointer-events-none absolute inset-x-3 top-3 z-30 flex justify-center sm:inset-x-6"
+              >
+                <div className="pointer-events-auto w-full max-w-xl">
+                  <ModelOrb progress={llmStatus.progress} text={llmStatus.text} modelLabel={modelLabel} sizeLabel={sizeLabel} />
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* embedding-model download pill */}
+          <AnimatePresence>
+            {embedStatus.stage === "loading" && (
+              <motion.div
+                initial={{ opacity: 0, y: -12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -12 }}
+                className="absolute top-3 left-1/2 z-20"
+                style={{ x: "-50%" }}
+              >
+                <div className="glass-strong flex max-w-[92vw] items-center gap-2.5 rounded-full px-3.5 py-1.5 text-xs whitespace-nowrap text-zinc-300">
+                  <span className="size-3 shrink-0 animate-spin rounded-full border-2 border-emerald-300/30 border-t-emerald-300" />
+                  <span className="shimmer-text truncate font-medium">{isTablet ? embedStatus.text : "Loading embeddings…"}</span>
+                  <span className="font-mono text-emerald-300">{Math.round(embedStatus.progress * 100)}%</span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <div ref={scrollRef} className="flex-1 overflow-y-auto">
+            {!hydrated && <BootSkeleton />}
+            {showHero && <Hero onSample={loadSamples} onUpload={pickFiles} loadingSamples={loadingSamples} />}
+            {showSuggestions && <Suggestions docs={docs} onAsk={ask} indexing={loadingSamples || !!indexing} />}
+            {messages.length > 0 && (
+              <div className="mx-auto max-w-3xl space-y-7 px-3 pt-8 pb-10 sm:px-5">
+                {messages.map((m, i) =>
+                  m.role === "user" ? (
+                    <UserBubble key={m.id} m={m} />
+                  ) : (
+                    <AssistantMessage
+                      key={m.id}
+                      m={m}
+                      streaming={busy && i === messages.length - 1}
+                      searchedCount={chunkCount}
+                      onOpenSource={openSource}
+                      onHow={() => setPanel({ kind: "how" })}
+                      onRetry={m.error ? () => ask(messages[i - 1]?.content ?? "", m.id) : undefined}
+                    />
+                  ),
+                )}
               </div>
             )}
-            {docs.map((d) => (
-              <div key={d.id} className="group flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-white/[0.04]">
-                <IconFile className="shrink-0 text-zinc-500" width={16} height={16} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm text-zinc-200" title={d.name}>
-                    {d.name}
-                  </div>
-                  <div className="text-[11px] text-zinc-500">
-                    {d.kind.toUpperCase()} · {fmtBytes(d.size)} · {d.chunkCount} chunks
-                    {d.timings ? ` · ${fmtMs(d.timings.embedMs)}` : ""}
-                  </div>
-                </div>
-                <button
-                  onClick={() => removeDoc(d.id)}
-                  className="rounded p-1 text-zinc-600 opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-300"
-                  aria-label={`Remove ${d.name}`}
-                >
-                  <IconTrash width={15} height={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-          <div className="space-y-2 border-t border-white/10 p-3 text-xs text-zinc-500">
-            <div className="flex items-center justify-between">
-              <span>Embeddings</span>
-              <span className="text-zinc-300">{embedStatus.device ? `MiniLM · ${embedStatus.device.toUpperCase()}` : "not loaded"}</span>
-            </div>
-            <div className="flex gap-2">
-              {docs.length > 0 && (
-                <button onClick={loadSamples} className="flex-1 rounded-lg px-2 py-1.5 ring-1 ring-white/10 hover:bg-white/5 hover:text-zinc-300">
-                  + Samples
-                </button>
-              )}
-              <button onClick={wipe} className="flex-1 rounded-lg px-2 py-1.5 ring-1 ring-white/10 hover:bg-rose-500/10 hover:text-rose-300">
-                Clear all data
-              </button>
-            </div>
-          </div>
-        </aside>
-
-        {/* ---------- chat ---------- */}
-        <main className="flex min-w-0 flex-1 flex-col">
-          <div ref={scrollRef} className="flex-1 overflow-y-auto">
-            <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
-              {messages.length === 0 && hydrated && (
-                <EmptyState
-                  hasDocs={docs.length > 0}
-                  onSample={loadSamples}
-                  onUpload={() => fileRef.current?.click()}
-                  onAsk={ask}
-                />
-              )}
-              {messages.map((m) => (
-                <MessageView key={m.id} m={m} onCite={openSource} streaming={busy && m === messages[messages.length - 1]} onHow={() => setPanel({ kind: "how" })} />
-              ))}
-            </div>
           </div>
 
-          <form onSubmit={onSubmit} className="border-t border-white/10 bg-zinc-950/60 p-3 backdrop-blur">
-            <div className="mx-auto flex max-w-3xl items-end gap-2">
-              <button
+          {/* ---------- composer ---------- */}
+          <form onSubmit={onSubmit} className="relative z-10 px-3 pt-2 pb-3 sm:px-5 sm:pb-4">
+            <motion.div
+              initial={{ y: 24, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              transition={{ ...spring.soft, delay: 0.15 }}
+              className="glass-strong mx-auto flex max-w-3xl items-end gap-2 rounded-3xl p-2 focus-within:shadow-[0_0_0_1px_rgba(167,139,250,0.5),0_20px_60px_-20px_rgba(139,92,246,0.6)] transition-shadow"
+            >
+              <motion.button
                 type="button"
-                onClick={() => fileRef.current?.click()}
-                className="rounded-xl p-3 text-zinc-400 ring-1 ring-white/10 hover:bg-white/5 hover:text-white md:hidden"
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.9 }}
+                onClick={pickFiles}
+                className="grid size-10 shrink-0 place-items-center rounded-2xl text-zinc-400 hover:bg-white/8 hover:text-white"
                 aria-label="Upload documents"
               >
-                <IconUpload />
-              </button>
+                <Upload className="size-4" />
+              </motion.button>
               <textarea
+                ref={inputRef}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  setInput(e.target.value);
+                  e.target.style.height = "auto";
+                  e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
@@ -468,218 +633,191 @@ export default function LocalMindApp() {
                   }
                 }}
                 rows={1}
-                placeholder={docs.length ? "Ask anything about your documents…" : "Upload a document to start…"}
-                className="max-h-40 min-h-12 flex-1 resize-none rounded-xl border border-white/10 bg-zinc-900 px-4 py-3 text-[15px] text-zinc-100 placeholder-zinc-500 outline-none focus:border-violet-400/70"
+                placeholder={
+                  docs.length ? (isTablet ? "Ask anything about your documents…" : "Ask your documents…") : isTablet ? "Add a document to start chatting…" : "Add a document first…"
+                }
+                className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-1 py-2.5 text-[15px] text-zinc-100 placeholder-zinc-500 outline-none"
               />
-              {busy ? (
-                <button
-                  type="button"
-                  onClick={() => llm().interrupt()}
-                  className="rounded-xl bg-zinc-800 p-3 text-zinc-200 ring-1 ring-white/10 hover:bg-zinc-700"
-                  aria-label="Stop generating"
-                >
-                  <IconStop />
-                </button>
-              ) : (
-                <button type="submit" disabled={!input.trim()} className="rounded-xl bg-violet-500 p-3 text-white transition hover:bg-violet-400 disabled:opacity-40" aria-label="Send">
-                  <IconSend />
-                </button>
-              )}
-            </div>
-            <div className="mx-auto mt-1.5 flex max-w-3xl justify-between text-[11px] text-zinc-600">
-              <span>Answers come only from your documents and may be imperfect — click a citation to check.</span>
+              <AnimatePresence mode="popLayout" initial={false}>
+                {busy ? (
+                  <motion.button
+                    key="stop"
+                    type="button"
+                    initial={{ scale: 0.5, rotate: -90 }}
+                    animate={{ scale: 1, rotate: 0 }}
+                    exit={{ scale: 0.5, rotate: 90 }}
+                    whileTap={{ scale: 0.88 }}
+                    transition={spring.bouncy}
+                    onClick={() => llm().interrupt()}
+                    className="grid size-10 shrink-0 place-items-center rounded-2xl bg-white/10 text-white ring-1 ring-white/15 hover:bg-white/15"
+                    aria-label="Stop generating"
+                  >
+                    <Square className="size-3.5 fill-current" />
+                  </motion.button>
+                ) : (
+                  <motion.button
+                    key="send"
+                    type="submit"
+                    initial={{ scale: 0.5, rotate: 90 }}
+                    animate={{ scale: 1, rotate: 0 }}
+                    exit={{ scale: 0.5, rotate: -90 }}
+                    whileHover={input.trim() ? { y: -2, scale: 1.06 } : undefined}
+                    whileTap={{ scale: 0.88 }}
+                    transition={spring.bouncy}
+                    disabled={!input.trim()}
+                    className="grid size-10 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-[0_8px_24px_-8px_rgba(168,85,247,0.9)] disabled:from-zinc-700 disabled:to-zinc-700 disabled:opacity-50 disabled:shadow-none"
+                    aria-label="Send"
+                  >
+                    <ArrowUp className="size-4.5" />
+                  </motion.button>
+                )}
+              </AnimatePresence>
+            </motion.div>
+            <div className="mx-auto mt-1.5 flex max-w-3xl justify-between gap-3 px-2 text-[11px] text-zinc-500">
+              <span className="truncate">Answers come only from your documents. Click a citation to check it.</span>
               {messages.length > 0 && (
-                <button type="button" onClick={() => setMessages([])} className="hover:text-zinc-400">
+                <button type="button" onClick={() => setMessages([])} className="shrink-0 hover:text-zinc-300">
                   Clear chat
                 </button>
               )}
             </div>
           </form>
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            accept=".pdf,.md,.markdown,.txt,.text"
+            className="hidden"
+            onChange={(e) => {
+              setDocsOpen(false);
+              addFiles(Array.from(e.target.files ?? []));
+              e.target.value = "";
+            }}
+          />
         </main>
 
-        {/* ---------- right panel ---------- */}
-        {panel && (
-          <aside className="fixed inset-0 z-20 flex w-full flex-col border-l border-white/10 bg-zinc-950 lg:static lg:w-[420px] lg:shrink-0">
-            {panel.kind === "source" ? (
-              <SourceViewer source={panel.source} doc={index().docs.get(panel.source.docId)} onClose={() => setPanel(null)} />
-            ) : (
-              <HowItWorks
-                trace={trace}
-                stats={lastStats}
-                getVectors={getVectors}
-                chunkCount={chunkCount}
-                docCount={docs.length}
-                embedDevice={embedStatus.device}
-                modelLabel={modelLabel}
-                onCite={openSource}
-                onClose={() => setPanel(null)}
-              />
-            )}
-          </aside>
+        {/* ---------- right panel (desktop) ---------- */}
+        <AnimatePresence mode="wait">
+          {isDesktop && panel && (
+            <motion.aside
+              key={panel.kind === "source" ? `src-${panel.source.chunkId}` : "how"}
+              initial={{ x: 48, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: 48, opacity: 0, transition: { duration: 0.18 } }}
+              transition={spring.soft}
+              className="w-[440px] shrink-0 border-l border-white/8 bg-zinc-950/50 backdrop-blur-2xl"
+            >
+              {panelBody}
+            </motion.aside>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* ---------- mobile sheets ---------- */}
+      <Sheet open={!isDesktop && !!panel} onOpenChange={(o) => !o && setPanel(null)}>
+        <SheetContent
+          side={isTablet ? "right" : "bottom"}
+          showCloseButton={false}
+          className={`glass-strong border-white/10 p-0 ${isTablet ? "w-[440px] max-w-[90vw] sm:max-w-[440px]" : "h-[85dvh] rounded-t-3xl"}`}
+        >
+          <SheetHeader className="sr-only">
+            <SheetTitle>{panel?.kind === "how" ? "How it works" : "Source"}</SheetTitle>
+            <SheetDescription>Details panel</SheetDescription>
+          </SheetHeader>
+          {!isTablet && <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-white/20" />}
+          <div className={isTablet ? "h-full" : "h-[calc(100%-12px)]"}>{panelBody}</div>
+        </SheetContent>
+      </Sheet>
+      <Sheet open={docsOpen} onOpenChange={setDocsOpen}>
+        <SheetContent side="left" className="glass-strong w-[86vw] max-w-sm border-white/10 p-0">
+          <SheetHeader className="border-b border-white/8 px-4 py-3">
+            <SheetTitle className="font-display text-2xl font-normal">Library</SheetTitle>
+            <SheetDescription className="text-xs">Everything here stays in this browser.</SheetDescription>
+          </SheetHeader>
+          <div className="h-[calc(100%-76px)]">{docsPanel}</div>
+        </SheetContent>
+      </Sheet>
+
+      {/* ---------- drag overlay ---------- */}
+      <AnimatePresence>
+        {dragging && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="pointer-events-none absolute inset-0 z-50 grid place-items-center bg-violet-950/50 backdrop-blur-md"
+          >
+            <motion.div
+              initial={{ scale: 0.85, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.9 }}
+              transition={spring.bouncy}
+              className="glass-strong rounded-3xl border-2 border-dashed border-violet-300/60 px-14 py-10 text-center"
+            >
+              <motion.div animate={{ y: [0, -8, 0] }} transition={{ duration: 1, repeat: Infinity }}>
+                <Upload className="mx-auto mb-3 size-9 text-violet-200" />
+              </motion.div>
+              <div className="font-display text-3xl text-white">Drop to index locally</div>
+              <div className="mt-1 text-sm text-zinc-400">Nothing is uploaded anywhere</div>
+            </motion.div>
+          </motion.div>
         )}
-      </div>
-
-      {dragging && (
-        <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center bg-violet-950/60 backdrop-blur-sm">
-          <div className="rounded-2xl border-2 border-dashed border-violet-300 px-10 py-8 text-center text-violet-100">
-            <IconUpload className="mx-auto mb-2" width={32} height={32} />
-            Drop to index locally
-          </div>
-        </div>
-      )}
-      {toast && (
-        <div className="absolute bottom-24 left-1/2 z-40 -translate-x-1/2 rounded-lg bg-zinc-800 px-4 py-2 text-sm text-zinc-100 shadow-xl ring-1 ring-white/10">{toast}</div>
-      )}
+      </AnimatePresence>
     </div>
   );
 }
 
-function fmtBytes(n: number) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function fmtMs(ms: number) {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
-}
-
-function TpsBadge({ live, last }: { live: number | null; last?: number }) {
-  const v = live ?? last;
-  if (!v) return null;
+function BootSkeleton() {
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-white/5 px-2.5 py-1 font-mono text-xs text-emerald-300 ring-1 ring-white/10" title={live ? "live decode speed" : "last answer decode speed"}>
-      <span className={`h-1.5 w-1.5 rounded-full ${live ? "animate-pulse bg-emerald-400" : "bg-emerald-600"}`} />
-      {v.toFixed(1)} tok/s
-    </span>
-  );
-}
-
-function ProgressBar({ label, value, color }: { label: string; value: number; color: "violet" | "emerald" }) {
-  return (
-    <div className="border-b border-white/5 bg-zinc-950 px-4 py-2" role="progressbar" aria-valuenow={Math.round(value * 100)} aria-valuemin={0} aria-valuemax={100}>
-      <div className="mb-1 flex justify-between gap-4 text-xs text-zinc-400">
-        <span className="truncate">{label}</span>
-        <span className="font-mono">{Math.round(value * 100)}%</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-white/5">
-        <div
-          className={`h-full rounded-full transition-[width] duration-300 ${color === "violet" ? "bg-gradient-to-r from-violet-600 to-violet-400" : "bg-gradient-to-r from-emerald-600 to-emerald-400"}`}
-          style={{ width: `${Math.max(2, value * 100)}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-function EmptyState({ hasDocs, onSample, onUpload, onAsk }: { hasDocs: boolean; onSample: () => void; onUpload: () => void; onAsk: (q: string) => void }) {
-  return (
-    <div className="pt-6 text-center sm:pt-12">
-      <div className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-violet-500 to-emerald-400 text-zinc-950 shadow-2xl shadow-violet-500/30">
-        <IconBrain width={28} height={28} />
-      </div>
-      <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">Your documents. Your GPU. Your business.</h2>
-      <p className="mx-auto mt-3 max-w-xl text-zinc-400">
-        LocalMind runs a full retrieval-augmented generation pipeline in this tab — PDF parsing, embeddings, vector search and a
-        quantised LLM on WebGPU. No server ever sees your files.
-      </p>
-      {!hasDocs ? (
-        <div className="mt-7 flex flex-wrap justify-center gap-3">
-          <button onClick={onUpload} className="rounded-xl bg-violet-500 px-5 py-2.5 font-medium text-white shadow-lg shadow-violet-500/20 hover:bg-violet-400">
-            Upload documents
-          </button>
-          <button onClick={onSample} className="rounded-xl px-5 py-2.5 font-medium text-zinc-200 ring-1 ring-white/15 hover:bg-white/5">
-            Try with sample docs
-          </button>
-        </div>
-      ) : (
-        <div className="mx-auto mt-7 grid max-w-2xl gap-2 sm:grid-cols-2">
-          {SUGGESTIONS.map((s) => (
-            <button key={s} onClick={() => onAsk(s)} className="flex items-start gap-2 rounded-xl bg-white/[0.03] p-3 text-left text-sm text-zinc-300 ring-1 ring-white/10 transition hover:bg-white/[0.06] hover:ring-violet-400/40">
-              <IconSpark className="mt-0.5 shrink-0 text-violet-300" width={16} height={16} />
-              {s}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="mx-auto mt-10 grid max-w-2xl grid-cols-3 gap-3 text-left text-xs">
-        {[
-          ["Private", "Files never leave the browser. Stored in IndexedDB."],
-          ["Grounded", "Every answer cites the exact chunk it came from."],
-          ["Free", "No API keys, no server costs — your GPU does the work."],
-        ].map(([t, d]) => (
-          <div key={t} className="rounded-xl bg-white/[0.03] p-3 ring-1 ring-white/5">
-            <div className="font-medium text-zinc-200">{t}</div>
-            <div className="mt-1 text-zinc-500">{d}</div>
-          </div>
+    <div className="mx-auto max-w-3xl space-y-4 px-5 pt-16">
+      <div className="shimmer-bg mx-auto h-12 w-3/4 rounded-2xl" />
+      <div className="shimmer-bg mx-auto h-4 w-1/2 rounded-full" />
+      <div className="grid grid-cols-2 gap-3 pt-6">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="shimmer-bg h-20 rounded-2xl" />
         ))}
       </div>
     </div>
   );
 }
 
-function MessageView({ m, onCite, streaming, onHow }: { m: ChatMessage; onCite: (s: Source) => void; streaming: boolean; onHow: () => void }) {
-  if (m.role === "user") {
-    return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-md bg-violet-500/15 px-4 py-2.5 text-zinc-100 ring-1 ring-violet-400/20">{m.content}</div>
-      </div>
-    );
-  }
-  const s = m.stats;
+function Suggestions({ docs, onAsk, indexing }: { docs: DocRecord[]; onAsk: (q: string) => void; indexing: boolean }) {
+  const hasSamples = indexing || docs.some((d) => d.name === "acme-orbital-handbook.md");
+  const list = hasSamples
+    ? SUGGESTIONS
+    : [
+        { q: "Summarise the main points of my documents.", icon: <Sparkles className="size-4" /> },
+        { q: "What are the key numbers or deadlines mentioned?", icon: <Zap className="size-4" /> },
+        { q: "List any rules or requirements.", icon: <ShieldCheck className="size-4" /> },
+        { q: "What questions do these documents leave open?", icon: <Microscope className="size-4" /> },
+      ];
   return (
-    <div className="flex gap-3">
-      <div className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-violet-500 to-emerald-400 text-zinc-950">
-        <IconBrain width={15} height={15} />
-      </div>
-      <div className="min-w-0 flex-1 text-zinc-300">
-        {m.error ? (
-          <div className="rounded-lg bg-rose-500/10 p-3 text-sm text-rose-200 ring-1 ring-rose-400/20">Something went wrong: {m.error}</div>
-        ) : m.content ? (
-          <>
-            {s?.mode === "extractive" && (
-              <div className="mb-2 inline-block rounded-md bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-200 ring-1 ring-amber-300/20">
-                Retrieval-only answer (no WebGPU) — most relevant passages:
-              </div>
-            )}
-            <Markdown text={m.content} sources={m.sources} onCite={onCite} />
-            {streaming && <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-violet-400 align-middle" />}
-          </>
+    <motion.section variants={stagger(0.07, 0.05)} initial="hidden" animate="show" className="mx-auto max-w-3xl px-4 pt-12 pb-10 text-center sm:pt-20">
+      <motion.div variants={rise} className="mx-auto mb-6 grid size-14 place-items-center rounded-2xl bg-gradient-to-br from-violet-400 via-fuchsia-400 to-emerald-300 text-zinc-950 shadow-[0_16px_50px_-12px_rgba(139,92,246,0.9)]">
+        <IconBrain width={28} height={28} />
+      </motion.div>
+      <motion.h2 variants={rise} className="font-display text-4xl leading-tight text-white sm:text-6xl">
+        What do you want to <span className="text-gradient italic">know?</span>
+      </motion.h2>
+      <motion.p variants={rise} className="mt-3 text-zinc-400">
+        {indexing && docs.length === 0 ? (
+          <span className="shimmer-text">Indexing your documents on this device…</span>
         ) : (
-          <div className="flex items-center gap-2 text-sm text-zinc-500">
-            <span className="h-2 w-2 animate-ping rounded-full bg-violet-400" />
-            {m.sources ? "Thinking with your documents…" : "Searching your documents…"}
-          </div>
+          <>
+            {docs.length} document{docs.length === 1 ? "" : "s"} indexed on this device. Try one of these:
+          </>
         )}
-
-        {m.sources && m.sources.length > 0 && (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {m.sources.map((src) => (
-              <button
-                key={src.chunkId}
-                onClick={() => onCite(src)}
-                className="flex max-w-full items-center gap-1.5 rounded-lg bg-white/[0.03] px-2 py-1 text-xs text-zinc-400 ring-1 ring-white/10 transition hover:bg-white/[0.07] hover:text-zinc-200"
-                title={src.text.slice(0, 200)}
-              >
-                <span className="font-semibold text-violet-300">{src.n}</span>
-                <span className="max-w-40 truncate">{src.docName}</span>
-                {src.page && <span className="text-zinc-600">p.{src.page}</span>}
-                <span className="font-mono text-emerald-400/80">{src.score.toFixed(2)}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {s && (
-          <button onClick={onHow} className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-zinc-600 hover:text-zinc-400" title="Open How it works">
-            <span>embed {s.embedMs.toFixed(0)}ms</span>
-            <span>search {s.searchMs.toFixed(2)}ms / {s.searched} chunks</span>
-            {s.ttftMs ? <span>first token {(s.ttftMs / 1000).toFixed(2)}s</span> : null}
-            {s.decodeTokPerSec ? <span className="text-emerald-500/80">{s.decodeTokPerSec.toFixed(1)} tok/s</span> : null}
-            {s.model && <span>{s.model}</span>}
-          </button>
-        )}
-      </div>
-    </div>
+      </motion.p>
+      <motion.div variants={stagger(0.06, 0.1)} className="mt-8 grid gap-3 text-left sm:grid-cols-2">
+        {list.map((s) => (
+          <motion.div key={s.q} variants={rise}>
+            <Lift onClick={() => onAsk(s.q)} role="button" tabIndex={0} onKeyDown={(e) => e.key === "Enter" && onAsk(s.q)} className="glass group flex h-full cursor-pointer items-start gap-3 rounded-2xl p-4 transition-colors hover:border-violet-400/40">
+              <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-violet-500/15 text-violet-200 ring-1 ring-violet-400/30 transition-transform group-hover:scale-110 group-hover:rotate-6">{s.icon}</span>
+              <span className="pt-1 text-sm text-zinc-200">{s.q}</span>
+            </Lift>
+          </motion.div>
+        ))}
+      </motion.div>
+    </motion.section>
   );
 }
