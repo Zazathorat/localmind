@@ -125,6 +125,11 @@ test("cleanAnswer strips a trailing not-found sentence from cited answers only",
   );
   assert.equal(cleanAnswer("Passage 3 does not mention remote work."), "Passage 3 does not mention remote work.");
   assert.equal(
+    cleanAnswer("WebGPU is faster because compute shaders read storage buffers directly and use shared memory.\n\nNote: I couldn't find that in your documents."),
+    "WebGPU is faster because compute shaders read storage buffers directly and use shared memory.",
+  );
+  assert.equal(cleanAnswer("Sorry. I couldn't find that in your documents."), "Sorry. I couldn't find that in your documents.");
+  assert.equal(
     cleanAnswer("You get 24 days [1]. The allowance does not include public holidays [1]."),
     "You get 24 days [1]. The allowance does not include public holidays [1].",
   );

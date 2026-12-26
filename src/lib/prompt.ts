@@ -60,7 +60,8 @@ export function cleanAnswer(answer: string): string {
     if (!m) break;
     if (extractCitations(m[0]).length > 0) break; // a cited "does not include X [2]" is real content
     const rest = text.slice(0, m.index).trim();
-    if (extractCitations(rest).length === 0) break; // the refusal IS the answer
+    // Keep the refusal when it IS the answer (nothing substantive before it).
+    if (extractCitations(rest).length === 0 && rest.replace(/[^\p{L}\p{N}]/gu, "").length < 40) break;
     text = rest;
   }
   return text;
